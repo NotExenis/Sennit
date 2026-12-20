@@ -28,6 +28,7 @@ impl Workbench {
 
     pub(crate) fn new_chat(&mut self, cx: &mut Context<Self>) {
         self.current = None;
+        self.editing = None;
         self.messages.clear();
         self.chat_visible = CHAT_WINDOW;
         self.screen = Screen::Workbench;
@@ -38,6 +39,7 @@ impl Workbench {
 
     pub(crate) fn select_chat(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
         self.current = Some(id);
+        self.editing = None;
         self.chat_visible = CHAT_WINDOW;
         self.screen = Screen::Workbench;
         self.show_chat_pane();
@@ -70,6 +72,7 @@ impl Workbench {
         let _ = self.db.delete_chat(id);
         if self.current == Some(id) {
             self.current = None;
+            self.editing = None;
             self.messages.clear();
         }
         self.refresh_chats(cx);
@@ -260,6 +263,9 @@ impl Workbench {
             return;
         }
 
+        if !self.apply_pending_edit(cx) {
+            return;
+        }
         let chat_id = match self.current {
             Some(id) => id,
             None => match self.db.create_chat(&title_from(&text)) {
@@ -984,6 +990,21 @@ pub(crate) fn without_attached_images(text: &str) -> String {
     with_attachments(body, &others)
 }
 
+/// A stored message split into what was typed and the files it attached.
+pub(crate) fn split_attachments(content: &str) -> (String, Vec<String>) {
+    let files: Vec<String> = attached_files(content)
+        .into_iter()
+        .map(String::from)
+        .collect();
+    if files.is_empty() {
+        return (content.to_string(), files);
+    }
+    let body = content
+        .rfind(ATTACHED_NOTE)
+        .map_or(content, |at| &content[..at]);
+    (body.to_string(), files)
+}
+
 /// Whether the agent went on to use other tools successfully after each refused call, which
 /// is what happens when it finds another way. Unknown ids count as not worked around.
 pub(crate) fn worked_around(tools: &[ToolCard], denials: &[agents::Denial]) -> bool {
@@ -1169,6 +1190,19 @@ mod tests {
         assert_eq!(without_attached_images(&only), "look");
         assert!(attached_images("no note here", base).is_empty());
         assert_eq!(without_attached_images("plain"), "plain");
+    }
+
+    #[core::prelude::v1::test]
+    fn edited_messages_get_their_attachments_back() {
+        let m = with_attachments("fix this", &["a.rs".into(), "/tmp/p.png".into()]);
+        assert_eq!(
+            split_attachments(&m),
+            (
+                "fix this".to_string(),
+                vec!["a.rs".to_string(), "/tmp/p.png".to_string()]
+            )
+        );
+        assert_eq!(split_attachments("plain"), ("plain".to_string(), vec![]));
     }
 
     #[core::prelude::v1::test]

@@ -345,6 +345,32 @@ impl Workbench {
         if let Some(sug) = self.skill_suggestions(cx) {
             foot = foot.child(sug);
         }
+        if let Some(m) = self.mention_chips(window, cx) {
+            foot = foot.child(m);
+        }
+        if self.editing.is_some() {
+            foot =
+                foot.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(div().flex_1().child(
+                            "Editing a message. Sending replaces it and everything after it.",
+                        ))
+                        .child(
+                            Button::new("edit-cancel")
+                                .xsmall()
+                                .ghost()
+                                .label("Cancel")
+                                .on_click(
+                                    cx.listener(|this, _, window, cx| this.cancel_edit(window, cx)),
+                                ),
+                        ),
+                );
+        }
         foot = foot.child(composer);
 
         let dock = self.panel_layout().chat;
@@ -851,6 +877,32 @@ pub(super) fn tool_line(summary: &str, state: Option<Option<bool>>, theme: &Them
 }
 
 impl Workbench {
+    /// Files matching the `@word` being typed; clicking one attaches it.
+    fn mention_chips(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (start, end, files) = self.mention_matches(window, cx)?;
+        let theme = cx.theme().clone();
+        let root = self.workspace.clone().unwrap_or_default();
+        let mut row = div().flex().flex_wrap().items_center().gap_1p5().child(
+            div()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child("Attach:"),
+        );
+        for (i, p) in files.into_iter().enumerate() {
+            let label = p.strip_prefix(&root).unwrap_or(&p).display().to_string();
+            row = row.child(chip(
+                ("mention", i),
+                label,
+                false,
+                &theme,
+                cx.listener(move |this, _, window, cx| {
+                    this.pick_mention(start, end, p.clone(), window, cx)
+                }),
+            ));
+        }
+        Some(row.into_any_element())
+    }
+
     /// `/skill` suggestions shown while the message starts with a slash.
     fn skill_suggestions(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let typed = self.chat_input.read(cx).value();

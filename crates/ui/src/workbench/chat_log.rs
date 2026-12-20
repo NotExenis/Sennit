@@ -60,8 +60,16 @@ impl Render for ChatLog {
             return div().into_any_element();
         };
         // Copy what is needed so the workbench is not borrowed while building elements.
-        let (messages, first, streaming, show_tools, chat_font) = {
+        let (messages, first, streaming, show_tools, chat_font, busy, last_is_reply) = {
             let wb = wb.read(cx);
+            let busy = wb.run.is_some();
+            // Regenerate only when the chat ends in a reply to its last question.
+            let last_is_reply = wb
+                .messages
+                .iter()
+                .rev()
+                .find(|m| m.role != Role::Tool)
+                .is_some_and(|m| m.role == Role::Assistant);
             let first = wb.messages.len().saturating_sub(wb.chat_visible);
             let show_tools = wb.settings.bool("show_tool_calls");
             let streaming = wb
@@ -83,6 +91,8 @@ impl Render for ChatLog {
                 streaming,
                 show_tools,
                 px(wb.settings.int("chat_font_size") as f32),
+                busy,
+                last_is_reply,
             )
         };
 
@@ -115,8 +125,20 @@ impl Render for ChatLog {
                 ),
             );
         }
+        // Edit any of your messages and redo the newest reply, when nothing is running.
+        let idle = streaming.is_none() && !busy;
+        let last_reply = messages
+            .iter()
+            .rev()
+            .find(|m| m.role == Role::Assistant)
+            .map(|m| m.id)
+            .filter(|_| last_is_reply);
         for m in &messages {
-            log = log.child(message_row(m, show_tools, &theme, cx));
+            let acts = RowActions {
+                edit: idle && m.role == Role::User,
+                regenerate: idle && Some(m.id) == last_reply,
+            };
+            log = log.child(message_row(m, show_tools, acts, &theme, cx));
         }
         if let Some(run) = streaming {
             // Text and tool calls in the order they happened, each part its own paragraph.
@@ -125,10 +147,10 @@ impl Render for ChatLog {
             let mut col = div().flex().flex_col().gap_3();
             for (i, part) in parts.iter().enumerate() {
                 if !part.trim().is_empty() {
-                    col = col.child(TextView::markdown(
+                    col = col.child(with_code_copy(TextView::markdown(
                         ElementId::from(("stream", i)),
                         part.trim().to_string(),
-                    ));
+                    )));
                 }
                 if let Some((summary, ok, _)) = run.tools.get(i).filter(|_| show_tools) {
                     col = col.child(tool_line(summary, Some(*ok), &theme));
@@ -142,7 +164,10 @@ impl Render for ChatLog {
                 usize::MAX,
                 run.account,
                 body,
-                None,
+                HoverButtons {
+                    copy: None,
+                    extra: Vec::new(),
+                },
                 true,
                 &theme,
                 cx,
@@ -152,9 +177,34 @@ impl Render for ChatLog {
     }
 }
 
+/// Which extra buttons a message shows on hover.
+#[derive(Clone, Copy)]
+struct RowActions {
+    edit: bool,
+    regenerate: bool,
+}
+
+/// A copy button in the corner of every code block.
+fn with_code_copy(tv: TextView) -> TextView {
+    tv.code_block_actions(|block, _window, _cx| {
+        let code = block.code().to_string();
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        code.hash(&mut h);
+        Button::new(("copy-code", h.finish() as usize))
+            .xsmall()
+            .ghost()
+            .icon(Icon::new(IconName::Copy))
+            .tooltip("Copy code")
+            .on_click(move |_, _, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(code.clone()));
+            })
+    })
+}
+
 fn message_row(
     m: &Message,
     show_tools: bool,
+    acts: RowActions,
     theme: &Theme,
     cx: &mut Context<ChatLog>,
 ) -> AnyElement {
@@ -183,9 +233,12 @@ fn message_row(
             };
             let content = m.content.clone();
             let body: AnyElement = if assistant {
-                TextView::markdown(ElementId::from(("msg", m.id as usize)), content.clone())
-                    .selectable(true)
-                    .into_any_element()
+                with_code_copy(TextView::markdown(
+                    ElementId::from(("msg", m.id as usize)),
+                    content.clone(),
+                ))
+                .selectable(true)
+                .into_any_element()
             } else {
                 // Selectable like replies, but shown exactly as typed (no markdown).
                 TextView::markdown(
@@ -195,11 +248,46 @@ fn message_row(
                 .selectable(true)
                 .into_any_element()
             };
+            let id = m.id;
+            let mut extra: Vec<AnyElement> = Vec::new();
+            if acts.edit {
+                extra.push(
+                    icon_button(
+                        ("edit-msg", id as usize),
+                        IconName::Pencil,
+                        "Edit and send again",
+                    )
+                    .xsmall()
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.wb
+                            .update(cx, |wb, cx| wb.edit_message(id, window, cx))
+                            .ok();
+                    }))
+                    .into_any_element(),
+                );
+            }
+            if acts.regenerate {
+                extra.push(
+                    icon_button(
+                        ("regen", id as usize),
+                        IconName::RefreshCw,
+                        "Regenerate (with the account picked now)",
+                    )
+                    .xsmall()
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.wb.update(cx, |wb, cx| wb.regenerate(window, cx)).ok();
+                    }))
+                    .into_any_element(),
+                );
+            }
             bubble(
                 m.id as usize,
                 who,
                 body,
-                Some(content),
+                HoverButtons {
+                    copy: Some(content),
+                    extra,
+                },
                 assistant,
                 theme,
                 cx,
@@ -258,17 +346,24 @@ impl Workbench {
     }
 }
 
+/// The buttons a message shows while hovered: copy (with the text to copy) and any others.
+struct HoverButtons {
+    copy: Option<String>,
+    extra: Vec<AnyElement>,
+}
+
 /// One chat message. Replies are flat with an avatar; your messages are a
 /// right-aligned bubble.
 fn bubble(
     id: usize,
     who: String,
     body: AnyElement,
-    copy: Option<String>,
+    buttons: HoverButtons,
     assistant: bool,
     theme: &Theme,
     cx: &mut Context<ChatLog>,
 ) -> AnyElement {
+    let HoverButtons { copy, extra } = buttons;
     let group = SharedString::from(format!("msg-{id}"));
     let copy_button = |text: String, tip: &'static str| {
         div()
@@ -291,6 +386,14 @@ fn bubble(
             .justify_end()
             .items_start()
             .gap_1()
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .invisible()
+                    .group_hover(group.clone(), |s| s.visible())
+                    .children(extra),
+            )
             .children(copy.map(|text| copy_button(text, "Copy message")))
             .child(
                 div()
@@ -316,6 +419,14 @@ fn bubble(
             .text_sm()
             .font_weight(FontWeight::MEDIUM)
             .child(who),
+    );
+    header = header.child(
+        div()
+            .flex()
+            .flex_none()
+            .invisible()
+            .group_hover(group.clone(), |s| s.visible())
+            .children(extra),
     );
     if let Some(text) = copy {
         header = header.child(copy_button(text, "Copy reply"));

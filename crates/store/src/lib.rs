@@ -373,6 +373,23 @@ impl Db {
         Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
 
+    /// Removes message `from_id` and every later message of the chat (to edit a message or
+    /// redo a reply). The chat's CLI sessions are forgotten too: they still hold the removed
+    /// turns, so the next turn must start fresh from our history.
+    pub fn truncate_chat(&self, chat_id: i64, from_id: i64) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute(
+            "DELETE FROM messages WHERE chat_id = ?1 AND id >= ?2",
+            params![chat_id, from_id],
+        )?;
+        tx.execute(
+            "DELETE FROM chat_sessions WHERE chat_id = ?1",
+            params![chat_id],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Remember the CLI session id for this chat on this account (for `--resume`).
     /// CLI sessions belong to the working directory they ran in, so it is recorded too.
     pub fn set_session(
@@ -479,6 +496,31 @@ impl Db {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn truncating_a_chat_drops_later_messages_and_sessions() {
+        let db = Db::open_in_memory().unwrap();
+        let a = db.add_account("a", Provider::Claude, "/x/a").unwrap();
+        let c = db.create_chat("t").unwrap();
+        let other = db.create_chat("u").unwrap();
+        let m1 = db.add_message(c.id, Role::User, "one", None).unwrap();
+        let m2 = db
+            .add_message(c.id, Role::Assistant, "two", Some(&a))
+            .unwrap();
+        db.add_message(c.id, Role::User, "three", None).unwrap();
+        db.add_message(other.id, Role::User, "keep", None).unwrap();
+        db.set_session(c.id, a.id, "s1", "/w").unwrap();
+        db.set_session(other.id, a.id, "s2", "/w").unwrap();
+        db.truncate_chat(c.id, m2.id).unwrap();
+        let left: Vec<i64> = db.messages(c.id).unwrap().iter().map(|m| m.id).collect();
+        assert_eq!(left, [m1.id]);
+        assert_eq!(db.messages(other.id).unwrap().len(), 1);
+        assert_eq!(db.get_session(c.id, a.id, "/w").unwrap(), None);
+        assert_eq!(
+            db.get_session(other.id, a.id, "/w").unwrap().as_deref(),
+            Some("s2")
+        );
+    }
 
     #[test]
     fn ssh_hosts_crud_and_unique() {

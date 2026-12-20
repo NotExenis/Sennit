@@ -11,6 +11,7 @@ use store::{Account, Chat, Db, Message as ChatMessage, UsageRecord};
 mod accounts;
 mod change_preview;
 mod chat;
+mod chat_extras;
 mod chat_log;
 mod chat_view;
 mod context_menu;
@@ -360,6 +361,11 @@ pub struct Workbench {
     pub(crate) scm_reshow: Option<(String, bool, bool)>,
     /// Files attached to the next chat message (relative to the open folder).
     pub(crate) attachments: Vec<String>,
+    /// A sent message being edited in the composer (sending replaces it and what follows).
+    pub(crate) editing: Option<i64>,
+    /// Files offered for `@` mentions, for this folder, and whether they are being listed.
+    pub(crate) mention_files: Option<(PathBuf, Vec<PathBuf>)>,
+    pub(crate) mention_loading: bool,
     /// Claude is drafting a commit message.
     pub(crate) scm_ai_busy: bool,
     pub(crate) scm_diff: Option<scm::ScmDiff>,
@@ -862,6 +868,9 @@ impl Workbench {
             scm_merge_prefilled: false,
             scm_reshow: None,
             attachments: Vec::new(),
+            editing: None,
+            mention_files: None,
+            mention_loading: false,
             scm_ai_busy: false,
             scm_diff: None,
             info_notice: String::new(),
