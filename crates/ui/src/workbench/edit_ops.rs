@@ -75,7 +75,7 @@ fn split_lines(text: &str) -> Vec<&str> {
 }
 
 /// The smallest edit turning `old` into `new`, with the given selections afterwards.
-fn diff_edit(old: &str, new: &str, sels: Vec<Sel>) -> Edit {
+pub(crate) fn diff_edit(old: &str, new: &str, sels: Vec<Sel>) -> Edit {
     let mut pre = old
         .bytes()
         .zip(new.bytes())

@@ -60,6 +60,11 @@ impl Workbench {
             item("Split editor", &["side by side", "two files"], SplitEditor),
             item("Markdown preview", &["md", "render"], ToggleMarkdownPreview),
             item(
+                "Format document",
+                &["prettier", "rustfmt", "beautify"],
+                FormatDocument,
+            ),
+            item(
                 "Toggle line comment",
                 &["comment", "uncomment"],
                 ToggleComment,

@@ -19,11 +19,80 @@ actions!(
         SelectAllMatches,
         GoToLine,
         SplitEditor,
+        FormatDocument,
         ToggleMarkdownPreview,
     ]
 );
 
 impl Workbench {
+    /// Formats tab `i` with its language's formatter as one undo step; with `then_save`,
+    /// saves it afterwards (also when no formatter is installed or it fails).
+    pub(crate) fn format_tab(
+        &mut self,
+        i: usize,
+        then_save: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(t) = self.tabs.get(i) else {
+            return;
+        };
+        let (path, editor) = (t.path.clone(), t.editor.clone());
+        let local = self.remote.is_none();
+        let project = self.workspace.clone().filter(|_| local);
+        let Some(formatter) = crate::format::find(&path, project.as_deref()) else {
+            if then_save {
+                self.save_tab(i, false, window, cx);
+            } else {
+                let names = crate::format::known_names(crate::workspace::language_name(&path));
+                self.info_notice = if names.is_empty() {
+                    "No formatter is known for this kind of file.".into()
+                } else {
+                    format!("To format this file, install {}.", names.join(" or "))
+                };
+                cx.notify();
+            }
+            return;
+        };
+        let text = editor.read(cx).value().to_string();
+        let cwd = path.parent().map(|p| p.to_path_buf()).filter(|_| local);
+        cx.spawn_in(window, async move |this, cx| {
+            let input = text.clone();
+            let res = crate::bridge::run(crate::format::run(formatter, input, cwd))
+                .await
+                .and_then(|r| r);
+            this.update_in(cx, |this, window, cx| {
+                let Some(i) = this.tabs.iter().position(|t| t.path == path) else {
+                    return;
+                };
+                match res {
+                    Ok(new) => {
+                        let editor = this.tabs[i].editor.clone();
+                        if editor.read(cx).value().as_ref() != text.as_str() {
+                            this.info_notice =
+                                "The file changed while it was being formatted, so the result was dropped.".into();
+                        } else if new != text {
+                            let edit = edit_ops::diff_edit(&text, &new, Vec::new());
+                            editor.update(cx, |s, cx| {
+                                let pos = s.cursor_position();
+                                s.set_selected_range(edit.range.clone(), cx);
+                                s.replace(edit.text.clone(), window, cx);
+                                s.set_cursor_position(pos, window, cx);
+                            });
+                        }
+                    }
+                    Err(e) => this.info_notice = e,
+                }
+                if then_save {
+                    this.save_tab(i, false, window, cx);
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     /// The tab whose editor has the keyboard focus, else the active tab.
     pub(crate) fn focused_tab(&self, window: &Window, cx: &App) -> Option<usize> {
         self.tabs
@@ -210,6 +279,11 @@ pub(crate) fn register(root: Stateful<Div>, cx: &mut Context<Workbench>) -> Stat
     }))
     .on_action(cx.listener(|this, _: &GoToLine, window, cx| this.open_go_to_line(window, cx)))
     .on_action(cx.listener(|this, _: &SplitEditor, window, cx| this.toggle_split(window, cx)))
+    .on_action(cx.listener(|this, _: &FormatDocument, window, cx| {
+        if let Some(i) = this.focused_tab(window, cx) {
+            this.format_tab(i, false, window, cx);
+        }
+    }))
     .on_action(cx.listener(|this, _: &ToggleMarkdownPreview, window, cx| {
         this.toggle_markdown_preview(window, cx)
     }))

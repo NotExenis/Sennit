@@ -161,6 +161,14 @@ pub static COMMANDS: &[Command] = &[
         wb::GoToLine
     ),
     cmd!(
+        "format_document",
+        "Format document",
+        "Editor",
+        "shift-alt-f",
+        false,
+        wb::FormatDocument
+    ),
+    cmd!(
         "toggle_comment",
         "Toggle line comment",
         "Editor",

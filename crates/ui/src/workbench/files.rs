@@ -829,7 +829,11 @@ impl Workbench {
     /// Saves the tab with the keyboard focus (either side of a split), else the active one.
     pub(crate) fn save_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let i = self.focused_tab(window, cx).unwrap_or(self.active);
-        self.save_tab(i, false, window, cx);
+        if self.settings.bool("format_on_save") && self.tabs.get(i).is_some_and(|t| !t.saving) {
+            self.format_tab(i, true, window, cx);
+        } else {
+            self.save_tab(i, false, window, cx);
+        }
     }
 
     /// Applies the editor settings to one editor (also used when they change).

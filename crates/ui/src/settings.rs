@@ -164,6 +164,7 @@ pub const DEFS: &[Def] = &[
     b("code_folding", "Editor", "Code folding", "Let blocks be collapsed from the gutter.", true),
     b("auto_close_brackets", "Editor", "Close brackets and quotes automatically", "Typing ( [ { or a quote also inserts its partner.", true),
     b("smart_indent", "Editor", "Smart indent", "Keep the indentation of the previous line, and indent after an opening bracket.", true),
+    b("format_on_save", "Editor", "Format on save", "When you save with Ctrl+S, run the file's formatter first (rustfmt, ruff or black, prettier, gofmt, clang-format, shfmt or taplo), if it is installed.", false),
     b("trim_trailing_whitespace", "Editor", "Trim trailing whitespace on save", "Remove spaces and tabs at the end of lines when saving.", false),
     b("final_newline", "Editor", "Ensure a final newline on save", "End every saved file with exactly one newline.", false),
     Def {

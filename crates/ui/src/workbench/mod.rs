@@ -18,8 +18,9 @@ mod docking;
 mod edit_ops;
 mod editor_cmds;
 pub(crate) use editor_cmds::{
-    DeleteLine, DuplicateLineDown, DuplicateLineUp, GoToLine, MoveLineDown, MoveLineUp,
-    SelectAllMatches, SelectNextMatch, SplitEditor, ToggleComment, ToggleMarkdownPreview,
+    DeleteLine, DuplicateLineDown, DuplicateLineUp, FormatDocument, GoToLine, MoveLineDown,
+    MoveLineUp, SelectAllMatches, SelectNextMatch, SplitEditor, ToggleComment,
+    ToggleMarkdownPreview,
 };
 mod side_pane;
 pub(crate) use side_pane::SidePane;

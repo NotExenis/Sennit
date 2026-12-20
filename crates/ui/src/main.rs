@@ -6,6 +6,7 @@ mod brand;
 mod bridge;
 mod export;
 mod ext_completions;
+mod format;
 mod git;
 mod keymap;
 mod layout;
