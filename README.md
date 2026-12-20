@@ -29,6 +29,10 @@ history** across all of them, switching explicitly whenever you like.
 - **Editor**: tree-sitter highlighting for ~17 languages, tabs, find, file tree with a
   right-click menu, project search, command palette, integrated terminal (tabs, search,
   mouse support), an extensive settings page, and keyboard shortcuts you can change there.
+  Language servers you have installed (rust-analyzer, clangd, pyright, typescript-language-server,
+  gopls and others) give problems, completion, hover, go to definition, find references and
+  rename. Also: split editor, Markdown preview, format document (rustfmt, prettier, ruff...),
+  multiple cursors with Ctrl+D, go to line, toggle comment, and move, duplicate or delete lines.
 - **AI chat**: streaming replies, tool-call cards, diffs and one-click revert of what the
   agent changed, usage meters, retry on another account, and an account switch that replays a
   condensed transcript so the new account has the context. Pick the model for each provider,

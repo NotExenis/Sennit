@@ -27,6 +27,7 @@ trash = "5.4.2"
 skills = { version = "0.1.0", path = "../skills" }
 terminal = { version = "0.1.0", path = "../terminal" }
 remote = { version = "0.1.0", path = "../remote" }
+lsp = { version = "0.1.0", path = "../lsp" }
 extensions = { version = "0.1.0", path = "../extensions" }
 # Both are already in the dependency tree through gpui-component; needed to implement its CompletionProvider.
 lsp-types = "0.97"

@@ -21,8 +21,25 @@ impl Workbench {
         cx.notify();
     }
 
+    /// Shows a list of places in the palette; picking one opens the file at that line.
+    pub(crate) fn open_location_list(
+        &mut self,
+        list: Vec<(PathBuf, usize, String)>,
+        title: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let state = cx.new(|cx| CommandState::new(window, cx));
+        state.update(cx, |s, cx| s.focus(window, cx));
+        self.palette_files = None;
+        self.palette_locations = Some((title.to_string(), list));
+        self.palette = Some(state);
+        cx.notify();
+    }
+
     pub(crate) fn close_palette(&mut self, cx: &mut Context<Self>) {
         self.palette_files = None;
+        self.palette_locations = None;
         if self.palette.take().is_some() {
             cx.notify();
         }
@@ -122,15 +139,20 @@ impl Workbench {
         ];
         let files = self.palette_files.clone();
         let root = self.workspace.clone().unwrap_or_default();
-        let commands = match &files {
-            Some(list) => list
+        let locations = self.palette_locations.clone();
+        let commands = match (&files, &locations) {
+            (_, Some((_, list))) => list
+                .iter()
+                .map(|(_, _, label)| CommandItem::new().label(label.clone()))
+                .collect(),
+            (Some(list), _) => list
                 .iter()
                 .map(|p| {
                     CommandItem::new()
                         .label(p.strip_prefix(&root).unwrap_or(p).display().to_string())
                 })
                 .collect(),
-            None => commands,
+            (None, None) => commands,
         };
         let close = move |_: &mut Window, cx: &mut App| {
             me.update(cx, |this, cx| this.close_palette(cx)).ok();
@@ -138,12 +160,19 @@ impl Workbench {
         let close_confirm =
             move |ix: gpui_kit::component::IndexPath, window: &mut Window, cx: &mut App| {
                 me2.update(cx, |this, cx| {
+                    let place = this
+                        .palette_locations
+                        .as_ref()
+                        .and_then(|(_, l)| l.get(ix.row))
+                        .map(|(p, line, _)| (p.clone(), *line));
                     let pick = this
                         .palette_files
                         .as_ref()
                         .and_then(|f| f.get(ix.row).cloned());
                     this.close_palette(cx);
-                    if let Some(p) = pick {
+                    if let Some((p, line)) = place {
+                        this.open_file_at(p, Some(line), window, cx);
+                    } else if let Some(p) = pick {
                         this.open_file(p, window, cx);
                     }
                 })
@@ -176,10 +205,12 @@ impl Workbench {
                         .child(
                             Command::new(&state)
                                 .items(commands)
-                                .placeholder(if files.is_some() {
-                                    "Type a file name…"
-                                } else {
-                                    "Type a command…"
+                                .placeholder(match (&locations, &files) {
+                                    (Some((title, list)), _) => {
+                                        format!("{title} ({}). Type to filter…", list.len())
+                                    }
+                                    (None, Some(_)) => "Type a file name…".to_string(),
+                                    (None, None) => "Type a command…".to_string(),
                                 })
                                 .max_h(px(360.))
                                 .on_confirm(close_confirm)

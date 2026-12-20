@@ -22,7 +22,9 @@ pub(crate) use editor_cmds::{
     MoveLineUp, SelectAllMatches, SelectNextMatch, SplitEditor, ToggleComment,
     ToggleMarkdownPreview,
 };
+mod lsp_glue;
 mod side_pane;
+pub(crate) use lsp_glue::{FindReferences, RenameSymbol, ShowProblems};
 pub(crate) use side_pane::SidePane;
 mod editor_view;
 mod ext_page;
@@ -125,6 +127,9 @@ actions!(
         DeleteEntry,
     ]
 );
+
+/// A place in a file for a list: the file, a 0-based line, and the text shown.
+pub(crate) type Place = (PathBuf, usize, String);
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Screen {
@@ -360,10 +365,16 @@ pub struct Workbench {
     pub(crate) tick_count: u32,
     /// Quick open: the files offered (the palette shows these instead of commands).
     pub(crate) palette_files: Option<Vec<PathBuf>>,
+    /// A list of places (references, problems) shown in the palette: title and
+    /// (file, 0-based line, label).
+    pub(crate) palette_locations: Option<(String, Vec<Place>)>,
     /// The Go to line box, while open.
     pub(crate) go_to_line: Option<(Entity<InputState>, Subscription)>,
     /// What shows to the right of the editor (split file or Markdown preview).
     pub(crate) side_pane: Option<SidePane>,
+    /// Language servers, their problems, and the rename box.
+    pub(crate) lsp: lsp_glue::LspState,
+    pub(crate) rename_box: Option<lsp_glue::RenameBox>,
     /// When each pop-up message first showed (for the auto-dismiss).
     pub(crate) toast_since: Vec<(toast::ToastKind, String, std::time::Instant)>,
     /// Side bar width while its edge is being dragged (saved on release).
@@ -853,8 +864,11 @@ impl Workbench {
             info_notice: String::new(),
             tick_count: 0,
             palette_files: None,
+            palette_locations: None,
             go_to_line: None,
             side_pane: None,
+            lsp: Default::default(),
+            rename_box: None,
             toast_since: Vec::new(),
             tabs: Vec::new(),
             active: 0,
@@ -1244,7 +1258,8 @@ impl Render for Workbench {
         let rail = self.view_rail(cx);
         let main_pane = div().flex_1().min_w_0().h_full().child(main);
         let root = div().id("workbench").key_context("Workbench");
-        editor_cmds::register(root, cx)
+        let root = editor_cmds::register(root, cx);
+        lsp_glue::register(root, cx)
             .on_action(cx.listener(|this, _: &Save, window, cx| this.save_active(window, cx)))
             .on_action(cx.listener(|this, _: &OpenFolder, window, cx| this.pick_folder(window, cx)))
             .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
@@ -1322,6 +1337,13 @@ impl Render for Workbench {
                 this.begin_fs(FsKind::NewFolder, window, cx)
             }))
             .on_action(cx.listener(|this, _: &RenameEntry, window, cx| {
+                // F2 in a code editor that has a language server renames the symbol.
+                let in_editor = this
+                    .editor_with_focus(window, cx)
+                    .is_some_and(|i| this.server_for(&this.tabs[i].path).is_some());
+                if in_editor && this.begin_rename_symbol(window, cx) {
+                    return;
+                }
                 this.begin_fs(FsKind::Rename, window, cx)
             }))
             .on_action(cx.listener(|this, _: &DeleteEntry, window, cx| {
@@ -1344,6 +1366,7 @@ impl Render for Workbench {
             .children(self.view_scm_diff_popup(window, cx))
             .children(self.view_palette(window, cx))
             .children(self.view_go_to_line(cx))
+            .children(self.view_rename_box(cx))
             .children(self.dev_search_preview(cx))
             .children(self.view_model_picker(window, cx))
             .children(self.view_remote_dialog(window, cx))

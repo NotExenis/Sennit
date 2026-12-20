@@ -230,6 +230,7 @@ impl Workbench {
                     workspace: self.workspace.clone().filter(|_| self.remote.is_none()),
                 }))
             };
+        let provider = self.completion_hook(path, provider);
         editor.update(cx, |e, _| e.lsp_mut().completion_provider = provider);
     }
 

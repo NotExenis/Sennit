@@ -169,6 +169,54 @@ pub static COMMANDS: &[Command] = &[
         wb::FormatDocument
     ),
     cmd!(
+        "go_to_definition",
+        "Go to definition",
+        "Editor",
+        "f12",
+        false,
+        gpui_kit::component::input::GoToDefinition
+    ),
+    cmd!(
+        "find_references",
+        "Find references",
+        "Editor",
+        "shift-f12",
+        false,
+        wb::FindReferences
+    ),
+    cmd!(
+        "rename_symbol",
+        "Rename symbol (F2 in the editor does this too)",
+        "Editor",
+        "",
+        false,
+        wb::RenameSymbol
+    ),
+    cmd!(
+        "show_hover",
+        "Show hover information",
+        "Editor",
+        "secondary-k secondary-i",
+        false,
+        gpui_kit::component::input::ShowHover
+    ),
+    cmd!(
+        "show_completions",
+        "Show completions",
+        "Editor",
+        "ctrl-space",
+        false,
+        gpui_kit::component::input::ShowCompletions
+    ),
+    cmd!(
+        "show_problems",
+        "Show problems",
+        "View",
+        "secondary-shift-m",
+        false,
+        wb::ShowProblems
+    ),
+    cmd!(
         "toggle_comment",
         "Toggle line comment",
         "Editor",

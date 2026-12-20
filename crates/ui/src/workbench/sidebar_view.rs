@@ -988,6 +988,23 @@ impl Workbench {
             })
             .children(branch.map(|b| item("status-git").child(b)))
             .child(div().flex_1())
+            .children({
+                let (errors, warnings) = self.problem_counts();
+                (errors + warnings > 0).then(|| {
+                    item("status-problems")
+                        .on_click(cx.listener(|this, _, window, cx| this.show_problems(window, cx)))
+                        .when(errors > 0, |d| d.text_color(theme.danger))
+                        .child(format!("{errors} errors  ·  {warnings} warnings"))
+                })
+            })
+            .children(self.lsp_status().map(|(text, bad)| {
+                div()
+                    .px_2()
+                    .max_w(px(360.))
+                    .truncate()
+                    .when(bad, |d| d.text_color(theme.warning))
+                    .child(text)
+            }))
             .children(file.map(|f| div().px_2().truncate().child(f)))
     }
 }

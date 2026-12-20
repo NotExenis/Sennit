@@ -16,7 +16,7 @@ Core constraint: **no API keys and no direct calls to vendor HTTP APIs.** All AI
 - **Storage:** `rusqlite` (bundled SQLite), single DB file in the platform data dir (`directories` crate).
 - **Serialization:** `serde`, `serde_json`.
 - **Errors/logging:** `thiserror` in libraries, `anyhow` in the app binary, `tracing` for logs.
-- **Terminal:** `portable-pty` + `vt100` in the `terminal` crate. **Later:** LSP via `lsp-types`.
+- **Terminal:** `portable-pty` + `vt100` in the `terminal` crate. **LSP:** the `lsp` crate with `lsp-types`; only servers already installed are started, never downloaded.
 
 ## Workspace layout
 
@@ -29,13 +29,14 @@ claude-ide/
     remote/             # (M7, S1/S2 built) SSH hosts, connection multiplexing, remote file ops. No UI.
     skills/             # skill parsing/validation, bundled skills (bundled/<name>/SKILL.md), folder import, per-account sync. No UI.
     extensions/         # (M9) extension packages: manifest, install-time checks, sandboxed WASM runtime (wasmi), snippets/theme validation. No UI.
+    lsp/                # language server client: installed servers only, JSON-RPC over stdio, document sync. No UI.
     terminal/           # shell in a PTY (portable-pty) + VT emulator (vt100), snapshots of the screen. No UI.
     ui/                 # gpui binary: the whole frontend (workbench views, editor, chat, accounts)
   docs/PLAN.md          # roadmap and milestones
   CLAUDE.md
 ```
 
-Dependency direction: `ui -> extensions`, `ui -> agents`, `ui -> store`, `ui -> skills`, `ui -> terminal`. `agents` and `store` must never depend on gpui or any UI crate.
+Dependency direction: `ui -> lsp`, `ui -> extensions`, `ui -> agents`, `ui -> store`, `ui -> skills`, `ui -> terminal`. `agents` and `store` must never depend on gpui or any UI crate.
 
 ## Architecture rules
 
@@ -55,6 +56,9 @@ Dependency direction: `ui -> extensions`, `ui -> agents`, `ui -> store`, `ui -> 
 ## Dependencies added for extensions (justification)
 `wasmi` (WebAssembly interpreter: small, no JIT, fuel metering, validates modules; chosen over wasmtime for binary size and attack surface), `toml` (manifest), `sha2` (integrity hashes), `lsp-types` and `anyhow` for the UI (already in the tree through gpui-component; needed to implement its `CompletionProvider`), `serde_json` in ui (theme namespacing), `wat` as a dev-dependency (WebAssembly test modules in text form).
 
+## Dependencies added for editor features (justification)
+`lsp-types` and `serde` in `lsp` (already in the tree through gpui-component; the LSP message types), `image` in ui (pasted images: decode, scale, re-encode; already in the tree through gpui with the same features), `base64` in agents (images sent inline to the Claude CLI; already in the tree through `remote`).
+
 ## Code style
 
 - `cargo fmt` and `cargo clippy --all-targets -- -D warnings` must pass before finishing a task.
@@ -73,7 +77,7 @@ Dependency direction: `ui -> extensions`, `ui -> agents`, `ui -> store`, `ui -> 
 ## Privacy / safety
 
 - Treat users' emails, account names, and chat contents as private. Never put them in logs at info level or above, test fixtures, commit messages, or network requests.
-- The app makes no network calls of its own. Only the vendor CLIs (and `ssh`/`git` when used) talk to the network. The single exception is the opt-in update check in `ui/src/update.rs` (off by default, one anonymous request for the latest *release*, via system `curl`, never downloads or installs on its own). Installing happens only when the user presses "Check for updates" or "Update now" in Settings, and only after the signature and checksum verify. Do not add automatic (startup or background) downloading or installing of updates, and never update from a branch or commit.
+- The app makes no network calls of its own. Only the vendor CLIs (and `ssh`/`git` when used) talk to the network, plus whatever the user's own installed language servers and formatters do (for example rust-analyzer running cargo, which may fetch crates). The single exception is the opt-in update check in `ui/src/update.rs` (off by default, one anonymous request for the latest *release*, via system `curl`, never downloads or installs on its own). Installing happens only when the user presses "Check for updates" or "Update now" in Settings, and only after the signature and checksum verify. Do not add automatic (startup or background) downloading or installing of updates, and never update from a branch or commit.
 
 ## Commands
 

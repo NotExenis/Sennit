@@ -25,9 +25,27 @@
 | `terminal` | PTY + `vt100` emulation, snapshots, history search, mouse modes | portable-pty |
 | `remote` | SSH hosts, remote file operations, search, connection checks, sshfs mounts | system `ssh` |
 | `extensions` | manifest, install-time checks, SHA-256 integrity, `wasmi` sandbox runtime | wasmi |
+| `lsp` | language server client: finds installed servers, JSON-RPC over stdio, document sync, typed requests | tokio, lsp-types |
 | `ui` | the gpui application; `workbench/` holds the views and state | all of the above |
 
-`agents`, `store`, `skills`, `terminal`, `remote` and `extensions` never depend on gpui.
+`agents`, `store`, `skills`, `terminal`, `remote`, `extensions` and `lsp` never depend on gpui.
+
+## Editor features
+
+Line commands (comment, duplicate, move, delete, Ctrl+D) are plain text functions in
+`workbench/edit_ops.rs`, applied by `workbench/editor_cmds.rs` as one minimal replacement (one undo
+step). They are bound in the `Input && mode == editor` key context only. The side pane
+(`workbench/side_pane.rs`) shows a second open tab or a live Markdown preview; one editor state is
+never drawn twice. Format document (`format.rs`) pipes the text through an installed formatter.
+
+Language servers (`workbench/lsp_glue.rs`): one per language family (`lsp::servers::server_key`),
+started for the open local folder when a file of that language opens, and only if it is installed
+(nothing is downloaded; remote folders get none). Each open file is synced with full-text changes
+(debounced, and again before every request, so answers match the editor). The editor's own hooks
+(`lsp_providers.rs`) provide completion (merged with extension completions), hover and go to
+definition; problems go into the editor and the status bar, and the palette lists references and
+problems. Rename opens affected files as tabs and edits them there unsaved, so nothing on disk
+changes until the user saves. Server requests for edits (`workspace/applyEdit`) are refused.
 
 ## Chat flow
 

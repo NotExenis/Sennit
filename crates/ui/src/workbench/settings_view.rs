@@ -72,6 +72,8 @@ impl Workbench {
         if cx.theme().is_dark() != (self.settings.text("color_theme") != "light") {
             self.apply_theme_choice(cx);
         }
+        // Language servers follow their switch.
+        self.lsp_sync(window, cx);
         // Open editors.
         self.reconfigure_tabs(window, cx);
         self.settings.save_tools(&self.db);

@@ -119,6 +119,7 @@ impl Workbench {
         self.load_dir(dir, window, cx);
         self.git = None;
         self.poll_git(window, cx);
+        self.lsp_sync(window, cx);
         cx.notify();
     }
 
@@ -182,6 +183,7 @@ impl Workbench {
         self.screen = Screen::Workbench;
         self.editor_notice.clear();
         self.load_dir(dir, window, cx);
+        self.lsp_sync(window, cx);
         cx.notify();
     }
 
@@ -711,6 +713,7 @@ impl Workbench {
                 window,
                 move |this, _, ev: &InputEvent, window, cx| {
                     if matches!(ev, InputEvent::Change) {
+                        this.lsp_edited(id, window, cx);
                         // A Markdown preview follows the text as it is typed.
                         if matches!(this.side_pane, Some(super::SidePane::Preview(_))) {
                             cx.notify();
@@ -787,6 +790,7 @@ impl Workbench {
             }
         }
         self.apply_pending_highlight(cx);
+        self.lsp_sync(window, cx);
         cx.notify();
     }
 
@@ -821,6 +825,8 @@ impl Workbench {
         }
         self.pending_close = None;
         self.editor_notice.clear();
+        let (p, id) = (self.tabs[i].path.clone(), self.tabs[i].editor.entity_id());
+        self.lsp_closed(&p, id);
         self.tabs.remove(i);
         self.active = active_after_removing(self.active, &[i], self.tabs.len());
         cx.notify();
@@ -1054,6 +1060,7 @@ impl Workbench {
                         this.overwrite_ok = None;
                         this.editor_notice.clear();
                         this.quit_armed = false;
+                        this.lsp_saved(&path);
                     }
                     Err((true, _)) => {
                         // Only an explicit save may overwrite: arm it for the next Ctrl+S.

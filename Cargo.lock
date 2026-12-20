@@ -4009,6 +4009,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4050469837a6ff301cd14c1f8f24f88549e6d548f24f64e2148eb0f72cebc51f"
 
 [[package]]
+name = "lsp"
+version = "0.1.10"
+dependencies = [
+ "agents",
+ "lsp-types",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
 name = "lsp-types"
 version = "0.97.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7474,6 +7486,7 @@ dependencies = [
  "extensions",
  "gpui-kit",
  "image",
+ "lsp",
  "lsp-types",
  "remote",
  "serde_json",

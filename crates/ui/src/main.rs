@@ -11,6 +11,7 @@ mod git;
 mod keymap;
 mod layout;
 mod login_path;
+mod lsp_providers;
 mod perf;
 mod provider;
 mod recent;
