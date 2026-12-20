@@ -75,14 +75,24 @@ impl Effective {
     }
 
     pub fn severity(&self) -> Severity {
-        let p = self.peak();
-        if self.rejected || p >= CRITICAL {
+        if self.rejected {
             Severity::Critical
-        } else if p >= WARN {
-            Severity::Warn
         } else {
-            Severity::Ok
+            level(self.peak())
         }
+    }
+
+    /// One line per limit window (and a note when requests are being refused), for the hover
+    /// card on the usage figures and the `/usage` card.
+    pub fn details(&self) -> String {
+        let mut lines = vec![
+            window_line("5-hour", self.five_hour),
+            window_line("7-day", self.seven_day),
+        ];
+        if self.rejected {
+            lines.push("Limit reached: new requests are refused until it resets.".into());
+        }
+        lines.join("\n")
     }
 
     /// "5h 15% (2h 10m) · 7d 84% (1d 5h)": use per window and the time until it resets.
@@ -106,6 +116,33 @@ impl Effective {
             (None, Some(b)) => Some(("7-day", b)),
             (None, None) => None,
         }
+    }
+}
+
+/// The warning level of one window's use.
+pub fn level(fraction: f64) -> Severity {
+    if fraction >= CRITICAL {
+        Severity::Critical
+    } else if fraction >= WARN {
+        Severity::Warn
+    } else {
+        Severity::Ok
+    }
+}
+
+/// "5-hour limit: 15% used, resets in 2h 10m".
+pub fn window_line(kind: &str, w: Option<Window>) -> String {
+    match w {
+        Some(Window {
+            fraction,
+            resets_in: Some(s),
+        }) => format!(
+            "{kind} limit: {:.0}% used, resets in {}",
+            fraction * 100.0,
+            fmt_duration(s)
+        ),
+        Some(w) => format!("{kind} limit: {:.0}% used", w.fraction * 100.0),
+        None => format!("{kind} limit: no current figure"),
     }
 }
 
@@ -199,6 +236,28 @@ mod tests {
         assert!(!reset_since(&r, 1_000, 1_500));
         assert!(reset_since(&r, 1_000, 2_000));
         assert!(!reset_since(&r, 2_100, 2_500));
+    }
+
+    #[test]
+    fn details_describe_both_windows() {
+        let e = effective(
+            &rec(0.15, 0.92, 1_000 + 7_800, 1_000 + 104_400, "allowed"),
+            1_000,
+        );
+        assert_eq!(
+            e.details(),
+            "5-hour limit: 15% used, resets in 2h 10m\n7-day limit: 92% used, resets in 1d 5h"
+        );
+        // The 5-hour window already reset; the 7-day one is full and refusing.
+        let e = effective(&rec(0.99, 0.97, 900, 9_000, "rejected"), 1_000);
+        assert_eq!(
+            e.details(),
+            "5-hour limit: no current figure\n7-day limit: 97% used, resets in 2h 13m\n\
+             Limit reached: new requests are refused until it resets."
+        );
+        assert_eq!(level(0.5), Severity::Ok);
+        assert_eq!(level(0.8), Severity::Warn);
+        assert_eq!(level(0.95), Severity::Critical);
     }
 
     #[test]

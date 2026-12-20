@@ -53,6 +53,7 @@ mod skills;
 mod tab_drag;
 mod terminal_view;
 mod toast;
+mod usage_card;
 mod watch;
 mod welcome;
 
@@ -301,6 +302,8 @@ pub struct Workbench {
     /// What the user just allowed, applied to the next turn only.
     pub(crate) grants: Grants,
     pub(crate) notice: String,
+    /// The `/usage` card is open above the composer.
+    pub(crate) usage_card: bool,
     pub(crate) chat_scroll: ScrollHandle,
     /// The message list view, shown cached (see `chat_log.rs`), and what it last showed.
     pub(crate) chat_log: Entity<chat_log::ChatLog>,
@@ -831,6 +834,7 @@ impl Workbench {
             approval: None,
             grants: Grants::default(),
             notice: String::new(),
+            usage_card: false,
             chat_scroll,
             chat_log,
             chat_log_sig: 0,

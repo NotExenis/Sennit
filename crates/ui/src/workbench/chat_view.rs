@@ -188,17 +188,33 @@ impl Workbench {
         }
         // Usage sits in the same wrapping row, one piece per limit window, so a narrow
         // panel moves it to the next line instead of squeezing it into the buttons.
-        if let Some(label) = self
-            .selected
-            .and_then(|id| self.status_label(id, now))
-            .map(|e| e.label())
-        {
-            for part in label.split(" · ") {
+        // Hovering a figure explains it; clicking opens the `/usage` card.
+        if let Some(eff) = self.selected.and_then(|id| self.status_label(id, now)) {
+            let tip = SharedString::from(format!(
+                "{}\nClick or type /usage for all accounts.",
+                eff.details()
+            ));
+            for (i, part) in eff.label().split(" · ").enumerate() {
+                let tip = tip.clone();
                 picker = picker.child(
                     div()
+                        .id(("usage-part", i))
                         .flex_none()
                         .text_xs()
                         .text_color(theme.muted_foreground)
+                        .cursor_pointer()
+                        .hover(|d| d.text_color(theme.foreground))
+                        .tooltip(move |window, cx| {
+                            gpui_kit::component::tooltip::Tooltip::new(tip.clone())
+                                .build(window, cx)
+                        })
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.usage_card = !this.usage_card;
+                            if this.usage_card {
+                                this.refresh_usage(None, window, cx);
+                            }
+                            cx.notify();
+                        }))
                         .child(part.to_string()),
                 );
             }
@@ -341,6 +357,9 @@ impl Workbench {
         }
         if let Some(h) = self.usage_hint(now, cx) {
             foot = foot.child(h);
+        }
+        if let Some(u) = self.usage_card_view(now, cx) {
+            foot = foot.child(u);
         }
         if let Some(sug) = self.skill_suggestions(cx) {
             foot = foot.child(sug);
@@ -920,8 +939,10 @@ impl Workbench {
                 .collect(),
             None => Vec::new(),
         };
-        let clear = "clear".starts_with(&prefix.to_ascii_lowercase());
-        if matches.is_empty() && !clear {
+        let lower = prefix.to_ascii_lowercase();
+        let clear = "clear".starts_with(&lower);
+        let usage = "usage".starts_with(&lower);
+        if matches.is_empty() && !clear && !usage {
             return None;
         }
         let mut row = div().flex().flex_wrap().items_center().gap_1p5();
@@ -934,6 +955,19 @@ impl Workbench {
                 cx.listener(|this, _, window, cx| {
                     this.chat_input
                         .update(cx, |st, cx| st.set_value("/clear", window, cx));
+                    this.send(window, cx);
+                }),
+            ));
+        }
+        if usage {
+            row = row.child(chip(
+                "slash-usage",
+                "/usage  limits",
+                false,
+                &theme,
+                cx.listener(|this, _, window, cx| {
+                    this.chat_input
+                        .update(cx, |st, cx| st.set_value("/usage", window, cx));
                     this.send(window, cx);
                 }),
             ));

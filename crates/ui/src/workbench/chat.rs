@@ -240,6 +240,14 @@ impl Workbench {
             self.new_chat(cx);
             return;
         }
+        if is_usage_command(&text) {
+            self.chat_input
+                .update(cx, |s, cx| s.set_value("", window, cx));
+            self.usage_card = true;
+            self.refresh_usage(None, window, cx);
+            cx.notify();
+            return;
+        }
         if text.is_empty() || self.run.is_some() || self.mounting {
             return;
         }
@@ -1088,6 +1096,11 @@ pub(crate) fn is_clear_command(text: &str) -> bool {
     text.trim().eq_ignore_ascii_case("/clear")
 }
 
+/// The message is the app's own `/usage` command: show the limits card (not sent to the agent).
+pub(crate) fn is_usage_command(text: &str) -> bool {
+    text.trim().eq_ignore_ascii_case("/usage")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1139,6 +1152,9 @@ mod tests {
         assert!(!is_clear_command("/clear the cache please"));
         assert!(!is_clear_command("clear"));
         assert!(!is_clear_command("/clearer"));
+        assert!(is_usage_command(" /Usage\n"));
+        assert!(!is_usage_command("/usage please"));
+        assert!(!is_usage_command("/usages"));
     }
 
     fn msg(role: Role, content: &str) -> ChatMessage {

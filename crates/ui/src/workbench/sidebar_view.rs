@@ -905,15 +905,13 @@ impl Workbench {
                 .find(|r| r.account.id == id)?
                 .account
                 .name;
-            let usage = self
-                .status_label(id, now)
-                .map(|e| e.label())
-                .unwrap_or_default();
-            Some(if usage.is_empty() {
-                name.clone()
-            } else {
-                format!("{name}  ·  {usage}")
-            })
+            let eff = self.status_label(id, now);
+            let text = match &eff {
+                Some(e) => format!("{name}  ·  {}", e.label()),
+                None => name.clone(),
+            };
+            let tip = eff.map(|e| format!("{name}\n{}", e.details()));
+            Some((text, tip))
         });
         let file = self.tabs.get(self.active).map(|t| {
             let rel = self
@@ -973,7 +971,21 @@ impl Workbench {
                     .child(dot(health))
                     .child(format!("{ready}/{total} accounts ready")),
             )
-            .children(selected.map(|s| div().px_2().truncate().child(s)))
+            .children(selected.map(|(text, tip)| {
+                div()
+                    .id("status-usage")
+                    .px_2()
+                    .min_w_0()
+                    .truncate()
+                    .when_some(tip, |d, tip| {
+                        let tip = SharedString::from(tip);
+                        d.tooltip(move |window, cx| {
+                            gpui_kit::component::tooltip::Tooltip::new(tip.clone())
+                                .build(window, cx)
+                        })
+                    })
+                    .child(text)
+            }))
             .children(match &self.update_status {
                 crate::update::UpdateStatus::Available(r) => {
                     let url = r.url.clone();
