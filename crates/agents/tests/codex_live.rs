@@ -33,6 +33,7 @@ async fn replies_and_resumes() {
         allow_shell: false,
         instructions: String::new(),
         mcp_config: None,
+        images: Vec::new(),
     };
 
     let mut run = CodexBackend

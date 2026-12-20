@@ -25,6 +25,7 @@ mod keys_view;
 mod mcp_view;
 mod models;
 mod palette;
+mod pasted;
 mod remote_ai;
 mod remote_dialog;
 mod restore;

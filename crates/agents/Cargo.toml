@@ -6,6 +6,8 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+# Images sent inline to the Claude CLI (already in the tree through the remote crate).
+base64 = "0.22.1"
 jiff = "0.2"
 serde_json = "1.0.157"
 thiserror = "2.0.21"

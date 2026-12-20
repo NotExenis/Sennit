@@ -137,6 +137,10 @@ fn exec_args(req: &RunRequest) -> Vec<String> {
         // A TOML value; valid ids never contain a quote.
         a.extend(["-c".into(), format!("model_reasoning_effort=\"{effort}\"")]);
     }
+    for image in &req.images {
+        // `=` form: the flag takes several values and would swallow the final `-`.
+        a.push(format!("--image={}", image.to_string_lossy()));
+    }
     if let Some(id) = &req.resume {
         a.extend(["resume".into(), id.clone()]);
     }
@@ -377,6 +381,7 @@ mod tests {
             allow_shell: false,
             instructions: String::new(),
             mcp_config: None,
+            images: Vec::new(),
         }
     }
 
@@ -508,6 +513,16 @@ mod tests {
         req.effort = Some("high\" x=\"y".into());
         let a = exec_args(&req);
         assert!(!a.iter().any(|x| x == "--model" || x == "-c"));
+    }
+
+    #[test]
+    fn passes_images_one_per_flag_before_resume() {
+        let mut req = request(Some("abc"), false);
+        req.images = vec!["/tmp/a b.png".into(), "/tmp/c.jpg".into()];
+        let a = exec_args(&req);
+        let images: Vec<&String> = a.iter().filter(|x| x.starts_with("--image")).collect();
+        assert_eq!(images, ["--image=/tmp/a b.png", "--image=/tmp/c.jpg"]);
+        assert_eq!(&a[a.len() - 3..], ["resume", "abc", "-"]);
     }
 
     #[test]

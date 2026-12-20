@@ -5,6 +5,7 @@ pub mod codex;
 pub mod cursor;
 mod event;
 mod exe;
+pub mod images;
 pub mod mcp;
 pub mod models;
 mod permissions;

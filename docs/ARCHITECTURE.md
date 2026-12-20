@@ -38,6 +38,14 @@ permission, command allow-list, standing instructions) and starts the backend. E
 revert), usage. If the account differs from the last assistant reply, the prompt carries a
 transcript built by `agents::transcript` within a character budget.
 
+Attachments (files dragged onto the composer, or images pasted into it) are named in a closing
+note on the user message; the agent reads files itself. Pasted images are saved by
+`workbench/pasted.rs` into `<data>/pasted-images/` (scaled to at most 2000 px and 3.75 MB, PNG or
+JPEG). When a turn starts, the image attachments of that message (PNG, JPEG, GIF, WebP) go into
+`RunRequest.images` and are left out of the note: Claude receives them inline as base64 image
+blocks in a `--input-format=stream-json` user message (`agents::images`), Codex as
+`--image=<path>` arguments. Cursor has no image input, so it keeps the paths in the note.
+
 MCP servers added in Settings (`agents::mcp`, UI in `workbench/mcp_view.rs`, saved as JSON in
 the `mcp_servers` setting) are written to `<data>/mcp/claude.json` (mode 0600, atomic) and passed
 to Claude as `--mcp-config=<file>`, on top of whatever each account configured itself. The app

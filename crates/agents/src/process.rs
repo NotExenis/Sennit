@@ -14,9 +14,20 @@ const STDERR_KEEP: usize = 16 * 1024;
 /// events `parse` extracts from each stdout line. `name` is used in error text.
 /// `parse` may keep state between lines (it is called in order, on one task).
 pub(crate) fn spawn_cli(
-    mut cmd: Command,
+    cmd: Command,
     name: &'static str,
     prompt: String,
+    parse: impl FnMut(&str) -> Vec<AgentEvent> + Send + 'static,
+) -> std::io::Result<Run> {
+    spawn_cli_with(cmd, name, move || prompt, parse)
+}
+
+/// Like `spawn_cli`, but the stdin text is built by `prompt` on a blocking worker thread
+/// (it may read files, such as attached images).
+pub(crate) fn spawn_cli_with(
+    mut cmd: Command,
+    name: &'static str,
+    prompt: impl FnOnce() -> String + Send + 'static,
     mut parse: impl FnMut(&str) -> Vec<AgentEvent> + Send + 'static,
 ) -> std::io::Result<Run> {
     crate::exe::quiet(&mut cmd);
@@ -60,6 +71,12 @@ pub(crate) fn spawn_cli(
         }
         let _stderr_guard = AbortOnDrop(stderr_task.abort_handle());
         // Prompt goes over stdin so long transcripts never hit argv limits.
+        let Ok(prompt) = tokio::task::spawn_blocking(prompt).await else {
+            let _ = tx
+                .send(AgentEvent::Error("could not prepare the prompt".into()))
+                .await;
+            return;
+        };
         if let Some(mut stdin) = stdin.take() {
             if stdin.write_all(prompt.as_bytes()).await.is_err() {
                 let _ = tx

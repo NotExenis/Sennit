@@ -2,7 +2,7 @@
 //! We only launch the CLI; credential files are never read.
 use crate::backend::{AgentBackend, Run};
 use crate::event::{AgentEvent, FileChange, Hunk, RunRequest, Usage};
-use crate::process::spawn_cli;
+use crate::process::{spawn_cli, spawn_cli_with};
 use serde_json::Value;
 use std::path::Path;
 use tokio::process::Command;
@@ -313,7 +313,18 @@ impl AgentBackend for ClaudeBackend {
             cmd.current_dir(cwd);
         }
         cmd.env("CLAUDE_CONFIG_DIR", &req.config_dir);
-        spawn_cli(cmd, "claude", req.prompt, parse_line)
+        if req.images.is_empty() {
+            return spawn_cli(cmd, "claude", req.prompt, parse_line);
+        }
+        // Images only fit in a structured message; the CLI ends the turn when stdin closes.
+        cmd.arg("--input-format=stream-json");
+        let (prompt, images) = (req.prompt, req.images);
+        spawn_cli_with(
+            cmd,
+            "claude",
+            move || crate::images::claude_message(&prompt, &images),
+            parse_line,
+        )
     }
 }
 
@@ -517,6 +528,7 @@ mod tests {
             allow_shell: false,
             instructions: String::new(),
             mcp_config: None,
+            images: Vec::new(),
         };
         assert!(model_args(&req(None, None)).is_empty());
         assert_eq!(

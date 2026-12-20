@@ -159,6 +159,59 @@ impl Workbench {
         cx.notify();
     }
 
+    /// Handles a paste into the chat composer: images are saved to the data folder and
+    /// attached, copied files are attached. Returns false for text (pasted as usual).
+    pub(crate) fn paste_into_chat(&mut self, item: &ClipboardItem, cx: &mut Context<Self>) -> bool {
+        let images: Vec<Image> = item
+            .entries()
+            .iter()
+            .filter_map(|e| match e {
+                ClipboardEntry::Image(i) => Some(i.clone()),
+                _ => None,
+            })
+            .collect();
+        if images.is_empty() {
+            let paths: Vec<PathBuf> = item
+                .entries()
+                .iter()
+                .filter_map(|e| match e {
+                    ClipboardEntry::ExternalPaths(p) => Some(p.paths().to_vec()),
+                    _ => None,
+                })
+                .flatten()
+                .collect();
+            for path in &paths {
+                self.attach_path(path, cx);
+            }
+            return !paths.is_empty();
+        }
+        let dir = self.root.join(super::pasted::DIR);
+        cx.spawn(async move |this, cx| {
+            for image in images {
+                let dir = dir.clone();
+                let saved = cx
+                    .background_spawn(async move {
+                        super::pasted::save(&dir, image.format, &image.bytes, image.id)
+                    })
+                    .await;
+                let alive = this
+                    .update(cx, |this, cx| match saved {
+                        Ok(path) => this.attach_path(&path, cx),
+                        Err(e) => {
+                            this.notice = e;
+                            cx.notify();
+                        }
+                    })
+                    .is_ok();
+                if !alive {
+                    break;
+                }
+            }
+        })
+        .detach();
+        true
+    }
+
     pub(crate) fn scroll_chat_to_end(&self, window: &mut Window) {
         let handle = self.chat_scroll.clone();
         window.on_next_frame(move |window, _| {
@@ -324,6 +377,17 @@ impl Workbench {
         } else {
             None
         };
+        // Claude and Codex are shown attached images directly; Cursor reads them itself.
+        let images = if account.provider == Provider::Cursor {
+            Vec::new()
+        } else {
+            attached_images(&text, &cwd)
+        };
+        let text = if images.is_empty() {
+            text
+        } else {
+            without_attached_images(&text)
+        };
         let turns = turns_of(&prior);
         // Skills are synced into Claude accounts only; other providers get them inlined.
         let inline_skills = account.provider != Provider::Claude;
@@ -368,6 +432,7 @@ impl Workbench {
                 .flatten(),
             model: self.model_prefs.get(provider).model.clone(),
             effort: self.model_prefs.get(provider).effort.clone(),
+            images,
         };
         self.changes.clear();
         self.changes_chat = Some(chat_id);
@@ -852,10 +917,47 @@ pub(crate) fn with_attachments(text: &str, files: &[String]) -> String {
         return text.to_string();
     }
     let list: Vec<String> = files.iter().map(|f| format!("`{f}`")).collect();
-    format!(
-        "{text}\n\nAttached files (read them if they matter): {}",
-        list.join(", ")
-    )
+    format!("{text}{ATTACHED_NOTE}{}", list.join(", "))
+}
+
+const ATTACHED_NOTE: &str = "\n\nAttached files (read them if they matter): ";
+
+/// The attached files named in a message's closing note (see `with_attachments`).
+fn attached_files(text: &str) -> Vec<&str> {
+    let Some(at) = text.rfind(ATTACHED_NOTE) else {
+        return Vec::new();
+    };
+    let list = &text[at + ATTACHED_NOTE.len()..];
+    if list.contains('\n') {
+        return Vec::new();
+    }
+    list.split('`').skip(1).step_by(2).collect()
+}
+
+/// The image files attached to a message, made absolute against `base` (attachments inside
+/// the open folder are stored relative to it).
+pub(crate) fn attached_images(text: &str, base: &std::path::Path) -> Vec<PathBuf> {
+    attached_files(text)
+        .into_iter()
+        .map(|f| base.join(f))
+        .filter(|p| agents::images::is_image(p))
+        .collect()
+}
+
+/// The message with its attached images left out of the closing note, for a CLI that is
+/// given the images themselves (so it does not try to open the files as well).
+pub(crate) fn without_attached_images(text: &str) -> String {
+    let files = attached_files(text);
+    let others: Vec<String> = files
+        .iter()
+        .filter(|f| !agents::images::is_image(std::path::Path::new(f)))
+        .map(|f| f.to_string())
+        .collect();
+    if others.len() == files.len() {
+        return text.to_string();
+    }
+    let body = text.rfind(ATTACHED_NOTE).map_or(text, |at| &text[..at]);
+    with_attachments(body, &others)
 }
 
 /// Whether the agent went on to use other tools successfully after each refused call, which
@@ -1021,6 +1123,27 @@ mod tests {
             None
         );
         assert_eq!(unanswered(&[]), None);
+    }
+
+    #[core::prelude::v1::test]
+    fn finds_attached_images_and_leaves_them_out_of_the_note() {
+        let base = std::path::Path::new("/w");
+        let m = with_attachments(
+            "look",
+            &["/data/p.png".into(), "src/a.rs".into(), "img/b.JPG".into()],
+        );
+        assert_eq!(
+            attached_images(&m, base),
+            [PathBuf::from("/data/p.png"), PathBuf::from("/w/img/b.JPG")]
+        );
+        assert_eq!(
+            without_attached_images(&m),
+            with_attachments("look", &["src/a.rs".into()])
+        );
+        let only = with_attachments("look", &["/data/p.png".into()]);
+        assert_eq!(without_attached_images(&only), "look");
+        assert!(attached_images("no note here", base).is_empty());
+        assert_eq!(without_attached_images("plain"), "plain");
     }
 
     #[core::prelude::v1::test]

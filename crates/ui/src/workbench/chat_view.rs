@@ -221,10 +221,43 @@ impl Workbench {
                 .tooltip("Send (Enter)")
                 .on_click(cx.listener(|this, _, window, cx| this.send(window, cx)))
         };
+        let attach_base = self.agent_cwd();
         let attach_chips = (!self.attachments.is_empty()).then(|| {
-            let mut row = div().flex().flex_wrap().gap_1p5();
+            let mut row = div().flex().flex_wrap().items_center().gap_1p5();
             for (i, a) in self.attachments.iter().enumerate() {
                 let name = a.clone();
+                let path = attach_base.join(a);
+                if agents::images::is_image(&path) {
+                    let label = path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| a.clone());
+                    row = row.child(
+                        div()
+                            .id(("attach-img", i))
+                            .relative()
+                            .size(px(56.))
+                            .rounded_md()
+                            .overflow_hidden()
+                            .border_1()
+                            .border_color(theme.border)
+                            .bg(theme.background)
+                            .tooltip(move |window, cx| {
+                                gpui_kit::component::tooltip::Tooltip::new(label.clone())
+                                    .build(window, cx)
+                            })
+                            .child(img(path).size_full().object_fit(ObjectFit::Cover))
+                            .child(div().absolute().top_0().right_0().child(
+                                icon_button(("attach-x", i), IconName::X, "Remove").on_click(
+                                    cx.listener(move |this, _, _w, cx| {
+                                        this.attachments.retain(|x| *x != name);
+                                        cx.notify();
+                                    }),
+                                ),
+                            )),
+                    );
+                    continue;
+                }
                 row = row.child(
                     div()
                         .flex()
@@ -252,6 +285,7 @@ impl Workbench {
             row
         });
         let active_file = self.tabs.get(self.active).map(|t| t.path.clone());
+        let paste_target = cx.entity().downgrade();
         let theme_drop = theme.primary;
         let composer = div()
             .id("composer")
@@ -269,7 +303,12 @@ impl Workbench {
             .child(
                 Textarea::new(&self.chat_input)
                     .appearance(false)
-                    .bordered(false),
+                    .bordered(false)
+                    .on_paste(move |item, _window, cx| {
+                        paste_target
+                            .update(cx, |this, cx| this.paste_into_chat(item, cx))
+                            .unwrap_or(false)
+                    }),
             )
             .child(
                 div()
