@@ -61,13 +61,27 @@ pub enum Platform {
     AppImage(PathBuf),
     /// Windows: download the installer and run it.
     WindowsInstaller,
-    /// Anything else (a package, `cargo run`, macOS): open the release page.
+    /// macOS: running from this `.app` bundle, which is swapped for the one in the release's dmg.
+    MacApp(PathBuf),
+    /// Anything else (a package, `cargo run`, a Mac app run from the dmg): open the release page.
     Manual(&'static str),
 }
 
 pub fn platform() -> Platform {
     if cfg!(windows) {
         return Platform::WindowsInstaller;
+    }
+    if cfg!(target_os = "macos") {
+        let exe = std::env::current_exe().and_then(|p| p.canonicalize());
+        return match exe {
+            Ok(exe) => match mac_bundle(&exe) {
+                Ok(bundle) => Platform::MacApp(bundle),
+                Err(why) => Platform::Manual(why),
+            },
+            Err(_) => {
+                Platform::Manual("Could not tell where this app is installed: update it by hand.")
+            }
+        };
     }
     if cfg!(target_os = "linux") {
         if let Some(p) = std::env::var_os("APPIMAGE").map(PathBuf::from) {
@@ -85,7 +99,50 @@ pub fn asset_name(version: &str, platform: &Platform) -> Option<String> {
     match platform {
         Platform::AppImage(_) => Some(format!("claude-ide-{version}-x86_64.AppImage")),
         Platform::WindowsInstaller => Some(format!("claude-ide-{version}-windows-x64-setup.exe")),
+        Platform::MacApp(_) => Some(format!("claude-ide-{version}-macos-universal.dmg")),
         Platform::Manual(_) => None,
+    }
+}
+
+/// The `.app` bundle holding the executable `exe` (`<X>.app/Contents/MacOS/<bin>`), if this is
+/// a copy the app may replace. A copy run from the mounted dmg, or one macOS runs from a random
+/// read-only place (App Translocation, for apps not yet moved out of Downloads), is refused.
+pub fn mac_bundle(exe: &Path) -> Result<PathBuf, &'static str> {
+    let not_bundle =
+        "This copy is not running from an app bundle: update it the way you installed it.";
+    let macos_dir = exe.parent().ok_or(not_bundle)?;
+    let contents = macos_dir.parent().ok_or(not_bundle)?;
+    let bundle = contents.parent().ok_or(not_bundle)?;
+    let is_app = bundle.extension().is_some_and(|e| e == "app");
+    if macos_dir.file_name() != Some("MacOS".as_ref())
+        || contents.file_name() != Some("Contents".as_ref())
+        || !is_app
+    {
+        return Err(not_bundle);
+    }
+    if bundle.starts_with("/Volumes") {
+        return Err("This copy runs from the disk image. Drag it to Applications first, then it can update itself.");
+    }
+    if bundle
+        .components()
+        .any(|c| c.as_os_str() == "AppTranslocation")
+    {
+        return Err("macOS runs this copy from a temporary read-only place. Move it to Applications (or another folder) and open it from there, then it can update itself.");
+    }
+    if bundle.parent().is_none() {
+        return Err(not_bundle);
+    }
+    Ok(bundle.to_path_buf())
+}
+
+/// How to start the updated program: a Mac `.app` bundle through `open -n`, anything else directly.
+pub fn launch_command(path: &Path) -> std::process::Command {
+    if path.extension().is_some_and(|e| e == "app") {
+        let mut open = std::process::Command::new("/usr/bin/open");
+        open.arg("-n").arg(path);
+        open
+    } else {
+        std::process::Command::new(path)
     }
 }
 
@@ -342,8 +399,125 @@ pub fn apply_update_with(
                 .map_err(|e| format!("could not replace the AppImage ({e})"))?;
             Ok(Applied::Restart(current.clone()))
         }
+        Platform::MacApp(bundle) => {
+            let res = install_mac_app(&dest, bundle, work);
+            let _ = std::fs::remove_file(&dest);
+            res.map(|()| Applied::Restart(bundle.clone()))
+        }
         _ => Ok(Applied::Installer(dest)),
     }
+}
+
+/// Runs a system tool to completion; the error is its last line of stderr.
+fn run_tool(program: &str, args: &[&std::ffi::OsStr]) -> Result<(), String> {
+    let mut cmd = std::process::Command::new(program);
+    let out = agents::quiet_std(&mut cmd)
+        .args(args)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("could not run {program} ({e})"))?;
+    if out.status.success() {
+        return Ok(());
+    }
+    let err = String::from_utf8_lossy(&out.stderr);
+    let last = err.trim().lines().last().unwrap_or("failed").to_string();
+    Err(format!("{program}: {last}"))
+}
+
+/// A hidden working name next to `bundle` (same folder, so renames are atomic):
+/// `/Applications/Sennit.app` → `/Applications/.Sennit.app.<tag>`.
+fn bundle_sibling(bundle: &Path, tag: &str) -> PathBuf {
+    let name = bundle
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    bundle.with_file_name(format!(".{name}.{tag}"))
+}
+
+/// The one `.app` folder at the top of a mounted dmg (the `Applications` link is skipped).
+fn find_app(mount: &Path) -> Result<PathBuf, String> {
+    let apps: Vec<PathBuf> = std::fs::read_dir(mount)
+        .map_err(|e| e.to_string())?
+        .filter_map(Result::ok)
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "app"))
+        .collect();
+    match apps.as_slice() {
+        [one] => Ok(one.clone()),
+        _ => Err("the disk image does not hold exactly one app".into()),
+    }
+}
+
+/// Puts `staged` in place of `bundle`: the old bundle is moved aside first and put back if the
+/// new one cannot be moved in. The running app keeps working from its open files meanwhile.
+fn swap_bundle(staged: &Path, bundle: &Path) -> Result<(), String> {
+    let old = bundle_sibling(bundle, "old");
+    let _ = std::fs::remove_dir_all(&old);
+    if let Err(e) = std::fs::rename(bundle, &old) {
+        let _ = std::fs::remove_dir_all(staged);
+        return Err(format!("could not move the current app aside ({e})"));
+    }
+    if let Err(e) = std::fs::rename(staged, bundle) {
+        let _ = std::fs::rename(&old, bundle);
+        let _ = std::fs::remove_dir_all(staged);
+        return Err(format!("could not move the new app in place ({e})"));
+    }
+    let _ = std::fs::remove_dir_all(&old);
+    Ok(())
+}
+
+/// Mounts the verified dmg, copies its app next to `bundle`, checks the copy's code signature
+/// and swaps it in. The dmg is always unmounted again.
+fn install_mac_app(dmg: &Path, bundle: &Path, work: &Path) -> Result<(), String> {
+    let mount = work.join("mnt");
+    std::fs::create_dir_all(&mount).map_err(|e| e.to_string())?;
+    run_tool(
+        "hdiutil",
+        &[
+            "attach".as_ref(),
+            "-nobrowse".as_ref(),
+            "-readonly".as_ref(),
+            "-noautoopen".as_ref(),
+            "-mountpoint".as_ref(),
+            mount.as_os_str(),
+            dmg.as_os_str(),
+        ],
+    )?;
+    let staged = bundle_sibling(bundle, "update");
+    let _ = std::fs::remove_dir_all(&staged);
+    // `ditto` keeps the bundle's code signature and extended attributes intact.
+    let copied = find_app(&mount).and_then(|app| {
+        run_tool("ditto", &[app.as_os_str(), staged.as_os_str()]).map_err(|e| {
+            format!(
+                "could not copy the new app next to the current one; is its folder writable? ({e})"
+            )
+        })
+    });
+    let detach = |force: bool| {
+        let mut args: Vec<&std::ffi::OsStr> = vec!["detach".as_ref(), mount.as_os_str()];
+        if force {
+            args.push("-force".as_ref());
+        }
+        run_tool("hdiutil", &args)
+    };
+    if detach(false).is_err() {
+        let _ = detach(true);
+    }
+    if let Err(e) = copied {
+        let _ = std::fs::remove_dir_all(&staged);
+        return Err(e);
+    }
+    if let Err(e) = run_tool(
+        "codesign",
+        &["--verify".as_ref(), "--strict".as_ref(), staged.as_os_str()],
+    ) {
+        let _ = std::fs::remove_dir_all(&staged);
+        return Err(format!(
+            "the new app's code signature does not verify ({e})"
+        ));
+    }
+    swap_bundle(&staged, bundle)
 }
 
 /// Asks GitHub for the latest release of `repo` (one anonymous request via `curl`).
@@ -515,6 +689,85 @@ mod tests {
             "the placeholder is not a key"
         );
         assert!(parse_pubkey("ssh-rsa AAAAB3NzaC1yc2E").is_none());
+    }
+
+    #[core::prelude::v1::test]
+    fn finds_the_mac_bundle_and_refuses_copies_it_must_not_replace() {
+        assert_eq!(
+            mac_bundle(Path::new(
+                "/Applications/Sennit.app/Contents/MacOS/claude-ide"
+            ))
+            .unwrap(),
+            PathBuf::from("/Applications/Sennit.app")
+        );
+        assert_eq!(
+            mac_bundle(Path::new(
+                "/Users/x/Apps/Sennit.app/Contents/MacOS/claude-ide"
+            ))
+            .unwrap(),
+            PathBuf::from("/Users/x/Apps/Sennit.app")
+        );
+        for bad in [
+            "/usr/local/bin/claude-ide",
+            "/Applications/Sennit/Contents/MacOS/claude-ide",
+            "/Applications/Sennit.app/Contents/Resources/claude-ide",
+            "claude-ide",
+            "/Volumes/Sennit 0.2.0/Sennit.app/Contents/MacOS/claude-ide",
+            "/private/var/folders/ab/T/AppTranslocation/1234/d/Sennit.app/Contents/MacOS/claude-ide",
+        ] {
+            assert!(mac_bundle(Path::new(bad)).is_err(), "{bad}");
+        }
+        assert_eq!(
+            asset_name(
+                "0.2.0",
+                &Platform::MacApp("/Applications/Sennit.app".into())
+            )
+            .unwrap(),
+            "claude-ide-0.2.0-macos-universal.dmg"
+        );
+        let open = launch_command(Path::new("/Applications/Sennit.app"));
+        assert_eq!(open.get_program(), "/usr/bin/open");
+        assert_eq!(
+            open.get_args().collect::<Vec<_>>(),
+            ["-n", "/Applications/Sennit.app"]
+        );
+        let direct = launch_command(Path::new("/home/x/claude-ide.AppImage"));
+        assert_eq!(direct.get_program(), "/home/x/claude-ide.AppImage");
+        assert_eq!(direct.get_args().count(), 0);
+    }
+
+    #[core::prelude::v1::test]
+    fn swaps_the_mac_bundle_and_restores_it_on_failure() {
+        let d = tmpdir("macswap");
+        // A mounted dmg: the app plus the Applications link, which must be skipped.
+        let mount = d.join("mnt");
+        std::fs::create_dir_all(mount.join("Sennit.app/Contents")).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&d, mount.join("Applications")).unwrap();
+        assert_eq!(find_app(&mount).unwrap(), mount.join("Sennit.app"));
+        std::fs::create_dir_all(mount.join("Other.app")).unwrap();
+        assert!(find_app(&mount).is_err(), "two apps are ambiguous");
+
+        let bundle = d.join("Sennit.app");
+        let staged = bundle_sibling(&bundle, "update");
+        assert_eq!(staged, d.join(".Sennit.app.update"));
+        let write = |dir: &Path, text: &str| {
+            std::fs::create_dir_all(dir.join("Contents")).unwrap();
+            std::fs::write(dir.join("Contents/version"), text).unwrap();
+        };
+        let read = || std::fs::read_to_string(bundle.join("Contents/version")).unwrap();
+
+        write(&bundle, "old");
+        write(&staged, "new");
+        swap_bundle(&staged, &bundle).unwrap();
+        assert_eq!(read(), "new");
+        assert!(!staged.exists() && !bundle_sibling(&bundle, "old").exists());
+
+        // Nothing staged: the move-in fails and the current app is put back untouched.
+        assert!(swap_bundle(&staged, &bundle).is_err());
+        assert_eq!(read(), "new");
+        assert!(!bundle_sibling(&bundle, "old").exists());
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[core::prelude::v1::test]

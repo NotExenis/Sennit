@@ -177,7 +177,7 @@ impl Workbench {
         if !self.should_close(cx) {
             return;
         }
-        match std::process::Command::new(&program).spawn() {
+        match crate::update::launch_command(&program).spawn() {
             Ok(_) => cx.quit(),
             Err(e) => {
                 self.update_status =
