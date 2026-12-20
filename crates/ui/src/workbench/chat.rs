@@ -616,14 +616,19 @@ impl Workbench {
         };
         match ev {
             AgentEvent::Started { session_id } => run.session_id = Some(session_id),
-            AgentEvent::TextDelta(t) => run.buf.push_str(&t),
+            AgentEvent::TextDelta(t) => {
+                let after_tool = run.tools.last().is_some_and(|c| c.at == run.buf.len());
+                push_reply_text(&mut run.buf, after_tool, &t);
+            }
             AgentEvent::ToolUse { id, summary, .. } => {
                 let summary = mount_text(&mount_pair, &summary);
                 if run.tools.iter().all(|t| t.id != id) {
+                    let at = run.buf.len();
                     run.tools.push(ToolCard {
                         id,
                         summary,
                         ok: None,
+                        at,
                     });
                 }
             }
@@ -679,7 +684,13 @@ impl Workbench {
                         text
                     };
                 } else {
-                    let content = if text.is_empty() { run.buf } else { text };
+                    // Everything it wrote, not only the final block (Claude's result holds just
+                    // the text after the last tool call).
+                    let content = if run.buf.trim().is_empty() {
+                        text
+                    } else {
+                        run.buf
+                    };
                     self.save_assistant(chat_id, &run.account, &content, cx);
                     if let Some(sid) = session_id.or(run.session_id) {
                         let cwd = run.cwd.to_string_lossy();
@@ -907,6 +918,19 @@ pub(crate) fn unanswered(msgs: &[ChatMessage]) -> Option<usize> {
         .then_some(at)
 }
 
+/// Adds streamed reply text. Text that resumes after a tool call starts a new paragraph, so
+/// the parts written between tool calls do not run together.
+pub(crate) fn push_reply_text(buf: &mut String, after_tool: bool, t: &str) {
+    if after_tool && !buf.is_empty() && !buf.ends_with("\n\n") {
+        let t0 = buf.trim_end_matches([' ', '\t']).len();
+        buf.truncate(t0);
+        buf.push_str(if buf.ends_with('\n') { "\n" } else { "\n\n" });
+        buf.push_str(t.trim_start_matches(['\n', ' ']));
+        return;
+    }
+    buf.push_str(t);
+}
+
 /// Most files attached to one message.
 const MAX_ATTACHMENTS: usize = 12;
 
@@ -1052,6 +1076,7 @@ mod tests {
             id: id.into(),
             summary: String::new(),
             ok,
+            at: 0,
         }
     }
 
@@ -1144,6 +1169,22 @@ mod tests {
         assert_eq!(without_attached_images(&only), "look");
         assert!(attached_images("no note here", base).is_empty());
         assert_eq!(without_attached_images("plain"), "plain");
+    }
+
+    #[core::prelude::v1::test]
+    fn text_after_a_tool_starts_a_new_paragraph() {
+        let mut b = String::new();
+        push_reply_text(&mut b, false, "Let me check.");
+        push_reply_text(&mut b, true, "Found it.");
+        assert_eq!(b, "Let me check.\n\nFound it.");
+        push_reply_text(&mut b, false, " More");
+        assert_eq!(b, "Let me check.\n\nFound it. More");
+        let mut c = "Line\n".to_string();
+        push_reply_text(&mut c, true, "\nNext");
+        assert_eq!(c, "Line\n\nNext");
+        let mut d = String::new();
+        push_reply_text(&mut d, true, "First");
+        assert_eq!(d, "First");
     }
 
     #[core::prelude::v1::test]

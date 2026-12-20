@@ -177,6 +177,9 @@ pub struct ToolCard {
     pub summary: String,
     /// `None` while running, then whether it succeeded.
     pub ok: Option<bool>,
+    /// How much of the reply text there was when the tool started (where it goes in the
+    /// live view).
+    pub at: usize,
 }
 
 /// A file the agent changed during the latest turn, merged across its edits.

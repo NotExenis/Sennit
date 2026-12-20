@@ -32,7 +32,25 @@ impl ChatLog {
 struct Streaming {
     account: String,
     buf: String,
-    tools: Vec<(String, Option<bool>)>,
+    /// Tool summary, state, and where in `buf` it happened.
+    tools: Vec<(String, Option<bool>, usize)>,
+}
+
+/// The reply split at its tool calls: text before the first tool, between tools, and after
+/// the last one (as many parts as tools plus one). Offsets are clamped to `buf`.
+pub(crate) fn split_at_tools<'a>(buf: &'a str, ats: &[usize]) -> Vec<&'a str> {
+    let mut parts = Vec::with_capacity(ats.len() + 1);
+    let mut prev = 0;
+    for &a in ats {
+        let mut a = a.clamp(prev, buf.len());
+        while !buf.is_char_boundary(a) {
+            a -= 1;
+        }
+        parts.push(&buf[prev..a]);
+        prev = a;
+    }
+    parts.push(&buf[prev..]);
+    parts
 }
 
 impl Render for ChatLog {
@@ -53,7 +71,11 @@ impl Render for ChatLog {
                 .map(|r| Streaming {
                     account: r.account.name.clone(),
                     buf: r.buf.clone(),
-                    tools: r.tools.iter().map(|t| (t.summary.clone(), t.ok)).collect(),
+                    tools: r
+                        .tools
+                        .iter()
+                        .map(|t| (t.summary.clone(), t.ok, t.at))
+                        .collect(),
                 });
             (
                 wb.messages[first..].to_vec(),
@@ -97,18 +119,25 @@ impl Render for ChatLog {
             log = log.child(message_row(m, show_tools, &theme, cx));
         }
         if let Some(run) = streaming {
-            for (summary, ok) in run.tools.iter().filter(|_| show_tools) {
-                log = log.child(tool_line(summary, Some(*ok), &theme));
+            // Text and tool calls in the order they happened, each part its own paragraph.
+            let ats: Vec<usize> = run.tools.iter().map(|t| t.2).collect();
+            let parts = split_at_tools(&run.buf, &ats);
+            let mut col = div().flex().flex_col().gap_3();
+            for (i, part) in parts.iter().enumerate() {
+                if !part.trim().is_empty() {
+                    col = col.child(TextView::markdown(
+                        ElementId::from(("stream", i)),
+                        part.trim().to_string(),
+                    ));
+                }
+                if let Some((summary, ok, _)) = run.tools.get(i).filter(|_| show_tools) {
+                    col = col.child(tool_line(summary, Some(*ok), &theme));
+                }
             }
-            let body: AnyElement = if run.buf.is_empty() {
-                div()
-                    .text_color(theme.muted_foreground)
-                    .child("Thinking…")
-                    .into_any_element()
-            } else {
-                TextView::markdown(ElementId::from(("stream", 0usize)), run.buf.clone())
-                    .into_any_element()
-            };
+            if run.buf.trim().is_empty() && (run.tools.is_empty() || !show_tools) {
+                col = col.child(div().text_color(theme.muted_foreground).child("Thinking…"));
+            }
+            let body: AnyElement = col.into_any_element();
             log = log.child(bubble(
                 usize::MAX,
                 run.account,
@@ -355,7 +384,15 @@ fn literal_markdown(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::literal_markdown;
+    use super::{literal_markdown, split_at_tools};
+
+    #[core::prelude::v1::test]
+    fn splits_the_reply_at_its_tool_calls() {
+        assert_eq!(split_at_tools("ab", &[]), ["ab"]);
+        assert_eq!(split_at_tools("one\n\ntwo", &[3]), ["one", "\n\ntwo"]);
+        assert_eq!(split_at_tools("x", &[0, 0, 5]), ["", "", "x", ""]);
+        assert_eq!(split_at_tools("é", &[1]), ["", "é"]);
+    }
 
     #[core::prelude::v1::test]
     fn user_text_is_shown_as_typed() {
