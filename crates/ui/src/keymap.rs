@@ -46,6 +46,7 @@ pub const CATEGORIES: &[&str] = &[
     "General",
     "Files",
     "Search",
+    "Editor",
     "View",
     "Chat",
     "Git and remote",
@@ -150,6 +151,78 @@ pub static COMMANDS: &[Command] = &[
         "secondary-shift-f",
         true,
         wb::FindInFiles
+    ),
+    cmd!(
+        "go_to_line",
+        "Go to line",
+        "Editor",
+        "ctrl-g",
+        true,
+        wb::GoToLine
+    ),
+    cmd!(
+        "toggle_comment",
+        "Toggle line comment",
+        "Editor",
+        "secondary-/",
+        false,
+        wb::ToggleComment
+    ),
+    cmd!(
+        "duplicate_line_down",
+        "Duplicate line down",
+        "Editor",
+        "secondary-shift-d",
+        false,
+        wb::DuplicateLineDown
+    ),
+    cmd!(
+        "duplicate_line_up",
+        "Duplicate line up",
+        "Editor",
+        "",
+        false,
+        wb::DuplicateLineUp
+    ),
+    cmd!(
+        "move_line_up",
+        "Move line up",
+        "Editor",
+        "alt-up",
+        false,
+        wb::MoveLineUp
+    ),
+    cmd!(
+        "move_line_down",
+        "Move line down",
+        "Editor",
+        "alt-down",
+        false,
+        wb::MoveLineDown
+    ),
+    cmd!(
+        "delete_line",
+        "Delete line",
+        "Editor",
+        "secondary-shift-k",
+        false,
+        wb::DeleteLine
+    ),
+    cmd!(
+        "select_next_match",
+        "Add next match to selection",
+        "Editor",
+        "secondary-d",
+        false,
+        wb::SelectNextMatch
+    ),
+    cmd!(
+        "select_all_matches",
+        "Select all matches",
+        "Editor",
+        "secondary-shift-l",
+        false,
+        wb::SelectAllMatches
     ),
     cmd!(
         "toggle_terminal",
@@ -349,6 +422,11 @@ impl Keymap {
         let terminal = KeyBindingContextPredicate::parse("Terminal")
             .ok()
             .map(Rc::new);
+        // Editor commands work only while a code editor has the focus (so Ctrl+D still
+        // reaches a shell, and the chat box keeps its own keys).
+        let editor = KeyBindingContextPredicate::parse("Input && mode == editor")
+            .ok()
+            .map(Rc::new);
         let load =
             |keys: &str, action: Box<dyn Action>, ctx: &Option<Rc<KeyBindingContextPredicate>>| {
                 KeyBinding::load(keys, action, ctx.clone(), false, None, cx).ok()
@@ -359,7 +437,12 @@ impl Keymap {
             if keys.is_empty() {
                 continue;
             }
-            out.extend(load(&keys, (c.action)(), &workbench));
+            let ctx = if c.category == "Editor" && c.id != "go_to_line" {
+                &editor
+            } else {
+                &workbench
+            };
+            out.extend(load(&keys, (c.action)(), ctx));
             // The shell gets Ctrl+key itself (Cmd shortcuts on macOS do not collide).
             if c.terminal_passthrough && resolve(&keys).starts_with("ctrl-") {
                 out.extend(load(&keys, Box::new(NoAction), &terminal));
@@ -518,6 +601,15 @@ pub fn display(keys: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[core::prelude::v1::test]
+    fn editor_commands_match_the_code_editor_only() {
+        let p = KeyBindingContextPredicate::parse("Input && mode == editor").unwrap();
+        let ctx = |s: &str| gpui_kit::KeyContext::parse(s).unwrap();
+        assert!(p.eval(&[ctx("Workbench"), ctx("Input mode=editor")]));
+        assert!(!p.eval(&[ctx("Workbench"), ctx("Input")]));
+        assert!(!p.eval(&[ctx("Workbench"), ctx("Terminal")]));
+    }
 
     #[core::prelude::v1::test]
     fn registry_is_consistent_and_defaults_are_valid() {

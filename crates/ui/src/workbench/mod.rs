@@ -15,6 +15,12 @@ mod chat_log;
 mod chat_view;
 mod context_menu;
 mod docking;
+mod edit_ops;
+mod editor_cmds;
+pub(crate) use editor_cmds::{
+    DeleteLine, DuplicateLineDown, DuplicateLineUp, GoToLine, MoveLineDown, MoveLineUp,
+    SelectAllMatches, SelectNextMatch, ToggleComment,
+};
 mod editor_view;
 mod ext_page;
 mod files;
@@ -351,6 +357,8 @@ pub struct Workbench {
     pub(crate) tick_count: u32,
     /// Quick open: the files offered (the palette shows these instead of commands).
     pub(crate) palette_files: Option<Vec<PathBuf>>,
+    /// The Go to line box, while open.
+    pub(crate) go_to_line: Option<(Entity<InputState>, Subscription)>,
     /// When each pop-up message first showed (for the auto-dismiss).
     pub(crate) toast_since: Vec<(toast::ToastKind, String, std::time::Instant)>,
     /// Side bar width while its edge is being dragged (saved on release).
@@ -840,6 +848,7 @@ impl Workbench {
             info_notice: String::new(),
             tick_count: 0,
             palette_files: None,
+            go_to_line: None,
             toast_since: Vec::new(),
             tabs: Vec::new(),
             active: 0,
@@ -1228,9 +1237,8 @@ impl Render for Workbench {
 
         let rail = self.view_rail(cx);
         let main_pane = div().flex_1().min_w_0().h_full().child(main);
-        div()
-            .id("workbench")
-            .key_context("Workbench")
+        let root = div().id("workbench").key_context("Workbench");
+        editor_cmds::register(root, cx)
             .on_action(cx.listener(|this, _: &Save, window, cx| this.save_active(window, cx)))
             .on_action(cx.listener(|this, _: &OpenFolder, window, cx| this.pick_folder(window, cx)))
             .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
@@ -1329,6 +1337,7 @@ impl Render for Workbench {
             .children(self.view_toasts(cx))
             .children(self.view_scm_diff_popup(window, cx))
             .children(self.view_palette(window, cx))
+            .children(self.view_go_to_line(cx))
             .children(self.dev_search_preview(cx))
             .children(self.view_model_picker(window, cx))
             .children(self.view_remote_dialog(window, cx))
