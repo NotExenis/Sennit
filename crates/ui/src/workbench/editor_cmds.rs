@@ -18,6 +18,8 @@ actions!(
         SelectNextMatch,
         SelectAllMatches,
         GoToLine,
+        SplitEditor,
+        ToggleMarkdownPreview,
     ]
 );
 
@@ -207,4 +209,8 @@ pub(crate) fn register(root: Stateful<Div>, cx: &mut Context<Workbench>) -> Stat
         this.select_focused(window, cx, edit_ops::select_all_matches)
     }))
     .on_action(cx.listener(|this, _: &GoToLine, window, cx| this.open_go_to_line(window, cx)))
+    .on_action(cx.listener(|this, _: &SplitEditor, window, cx| this.toggle_split(window, cx)))
+    .on_action(cx.listener(|this, _: &ToggleMarkdownPreview, window, cx| {
+        this.toggle_markdown_preview(window, cx)
+    }))
 }

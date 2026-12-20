@@ -97,13 +97,13 @@ impl Workbench {
                             this.move_editor_tab(d.from, i, cx)
                         }),
                     )
-                    .on_click(cx.listener(move |this, ev: &ClickEvent, _w, cx| {
+                    .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
                         if ev.click_count() >= 2 {
                             if let Some(t) = this.tabs.get_mut(i) {
                                 t.preview = false;
                             }
                         }
-                        this.activate_tab(i, cx)
+                        this.click_tab(i, window, cx)
                     }))
                     // Middle click closes, as in browsers and most editors.
                     .on_mouse_up(
@@ -172,19 +172,61 @@ impl Workbench {
                 ),
         );
 
+        // Split and preview buttons at the end of the tab bar.
+        let active_md = self
+            .tabs
+            .get(self.active)
+            .is_some_and(|t| super::side_pane::is_markdown(&t.path));
+        tabs = tabs.child(
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap_0p5()
+                .h_full()
+                .px_1()
+                .when(active_md, |d| {
+                    d.child(
+                        icon_button(
+                            "md-preview-btn",
+                            IconName::Eye,
+                            "Markdown preview (Ctrl+Shift+V)",
+                        )
+                        .xsmall()
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.toggle_markdown_preview(window, cx)
+                        })),
+                    )
+                })
+                .child(
+                    icon_button("split-btn", IconName::Columns2, "Split editor (Ctrl+\\)")
+                        .xsmall()
+                        .on_click(cx.listener(|this, _, window, cx| this.toggle_split(window, cx))),
+                ),
+        );
+
         let code_size = px(self.settings.int("editor_font_size") as f32);
+        let side = self.view_side_pane(code_size, cx);
         let body: AnyElement = match self.tabs.get(self.active) {
             Some(tab) => div()
                 .flex_1()
                 .min_h_0()
-                .relative()
+                .flex()
                 .child(
-                    Editor::new(&tab.editor)
-                        .h(relative(1.))
-                        .bordered(false)
-                        .text_size(code_size),
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .relative()
+                        .child(
+                            Editor::new(&tab.editor)
+                                .h(relative(1.))
+                                .bordered(false)
+                                .text_size(code_size),
+                        )
+                        .child(zoom_wheel_catcher(cx.entity().downgrade())),
                 )
-                .child(zoom_wheel_catcher(cx.entity().downgrade()))
+                .children(side)
                 .into_any_element(),
             None => self.view_welcome(cx).into_any_element(),
         };

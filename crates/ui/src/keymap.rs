@@ -225,6 +225,22 @@ pub static COMMANDS: &[Command] = &[
         wb::SelectAllMatches
     ),
     cmd!(
+        "split_editor",
+        "Split editor",
+        "View",
+        "secondary-\\",
+        false,
+        wb::SplitEditor
+    ),
+    cmd!(
+        "markdown_preview",
+        "Markdown preview",
+        "View",
+        "secondary-shift-v",
+        false,
+        wb::ToggleMarkdownPreview
+    ),
+    cmd!(
         "toggle_terminal",
         "Toggle terminal",
         "View",

@@ -19,8 +19,10 @@ mod edit_ops;
 mod editor_cmds;
 pub(crate) use editor_cmds::{
     DeleteLine, DuplicateLineDown, DuplicateLineUp, GoToLine, MoveLineDown, MoveLineUp,
-    SelectAllMatches, SelectNextMatch, ToggleComment,
+    SelectAllMatches, SelectNextMatch, SplitEditor, ToggleComment, ToggleMarkdownPreview,
 };
+mod side_pane;
+pub(crate) use side_pane::SidePane;
 mod editor_view;
 mod ext_page;
 mod files;
@@ -359,6 +361,8 @@ pub struct Workbench {
     pub(crate) palette_files: Option<Vec<PathBuf>>,
     /// The Go to line box, while open.
     pub(crate) go_to_line: Option<(Entity<InputState>, Subscription)>,
+    /// What shows to the right of the editor (split file or Markdown preview).
+    pub(crate) side_pane: Option<SidePane>,
     /// When each pop-up message first showed (for the auto-dismiss).
     pub(crate) toast_since: Vec<(toast::ToastKind, String, std::time::Instant)>,
     /// Side bar width while its edge is being dragged (saved on release).
@@ -849,6 +853,7 @@ impl Workbench {
             tick_count: 0,
             palette_files: None,
             go_to_line: None,
+            side_pane: None,
             toast_since: Vec::new(),
             tabs: Vec::new(),
             active: 0,
@@ -1242,8 +1247,8 @@ impl Render for Workbench {
             .on_action(cx.listener(|this, _: &Save, window, cx| this.save_active(window, cx)))
             .on_action(cx.listener(|this, _: &OpenFolder, window, cx| this.pick_folder(window, cx)))
             .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
-                if !this.tabs.is_empty() {
-                    this.close_tab(this.active, window, cx);
+                if let Some(i) = this.focused_tab(window, cx) {
+                    this.close_tab(i, window, cx);
                 }
             }))
             .on_action(

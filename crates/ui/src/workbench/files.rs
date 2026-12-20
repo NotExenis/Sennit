@@ -711,6 +711,10 @@ impl Workbench {
                 window,
                 move |this, _, ev: &InputEvent, window, cx| {
                     if matches!(ev, InputEvent::Change) {
+                        // A Markdown preview follows the text as it is typed.
+                        if matches!(this.side_pane, Some(super::SidePane::Preview(_))) {
+                            cx.notify();
+                        }
                         let mut pending: Option<(PathBuf, u64)> = None;
                         if let Some(t) = this.tabs.iter_mut().find(|t| t.editor.entity_id() == id) {
                             t.edit_gen += 1;
@@ -822,8 +826,10 @@ impl Workbench {
         cx.notify();
     }
 
+    /// Saves the tab with the keyboard focus (either side of a split), else the active one.
     pub(crate) fn save_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.save_tab(self.active, false, window, cx);
+        let i = self.focused_tab(window, cx).unwrap_or(self.active);
+        self.save_tab(i, false, window, cx);
     }
 
     /// Applies the editor settings to one editor (also used when they change).

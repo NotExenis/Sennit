@@ -57,6 +57,8 @@ impl Workbench {
             ),
             item("Find in files", &["search", "grep"], FindInFiles),
             item("Go to line…", &["jump", "line number"], GoToLine),
+            item("Split editor", &["side by side", "two files"], SplitEditor),
+            item("Markdown preview", &["md", "render"], ToggleMarkdownPreview),
             item(
                 "Toggle line comment",
                 &["comment", "uncomment"],
