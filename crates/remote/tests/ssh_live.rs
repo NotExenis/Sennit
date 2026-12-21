@@ -62,7 +62,10 @@ async fn full_cycle_over_ssh() {
         Err(RemoteError::Conflict)
     );
     std::fs::write(&f, "alpha\nneedle here\n").unwrap();
-    let (hits, cut) = s.search(&d, "NEEDLE", 10).await.unwrap();
+    let (hits, cut) = s
+        .search(&d, "NEEDLE", Default::default(), 10)
+        .await
+        .unwrap();
     assert!(!cut && hits.len() == 1 && hits[0].line == 1, "{hits:?}");
     let list = s.list_dir(&format!("{d}/it's a dir")).await.unwrap();
     assert_eq!(list.len(), 1);

@@ -10,7 +10,7 @@ use tokio::process::Command;
 mod files;
 mod mount;
 mod options;
-pub use files::{FileStamp, RemoteEntry, RemoteError, SearchHit, Session};
+pub use files::{FileStamp, RemoteEntry, RemoteError, SearchHit, SearchOptions, Session};
 
 /// Keeps `ssh` from flashing a console window on Windows (no effect elsewhere).
 pub(crate) fn quiet(cmd: &mut Command) -> &mut Command {

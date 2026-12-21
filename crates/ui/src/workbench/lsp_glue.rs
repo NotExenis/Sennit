@@ -630,9 +630,10 @@ impl Workbench {
             }
             this.update_in(cx, |this, window, cx| {
                 for (p, text) in read {
+                    let style = crate::indent::detect(&text);
                     this.add_tab(
                         p,
-                        super::files::Opened::Text(text, crate::encoding::Encoding::Utf8),
+                        super::files::Opened::Text(text, crate::encoding::Encoding::Utf8, style),
                         None,
                         false,
                         window,

@@ -1,4 +1,5 @@
 //! Filesystem helpers for the editor: directory listing, safe load/save, search.
+use crate::matcher::Matcher;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -29,6 +30,13 @@ impl Default for TreeFilter {
 static FILTER: std::sync::RwLock<Option<TreeFilter>> = std::sync::RwLock::new(None);
 static MAX_FILE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(5 * 1024 * 1024);
 static SEARCH_FILE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1024 * 1024);
+
+static SEARCH_GITIGNORE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// Whether project search leaves out what `.gitignore` files list.
+pub fn set_search_gitignore(on: bool) {
+    SEARCH_GITIGNORE.store(on, std::sync::atomic::Ordering::Relaxed);
+}
 
 pub fn set_filter(f: TreeFilter) {
     if let Ok(mut g) = FILTER.write() {
@@ -331,76 +339,64 @@ pub struct ReplacePlan {
     pub count: usize,
 }
 
-/// Replaces every case-insensitive occurrence of `needle` in `text`. `None` when there is
-/// none, or when lowercasing would change the text's length (then offsets cannot be trusted,
-/// so the file is left alone).
-pub fn replace_in_text(text: &str, needle: &str, replacement: &str) -> Option<(String, usize)> {
-    let needle = needle.to_lowercase();
-    if needle.is_empty() {
+/// The text files project search looks at under `root`, by name: not the folders the tree
+/// hides, nor (unless switched off) what `.gitignore` files leave out. Symlinks are not
+/// followed.
+fn searchable_files(root: &Path) -> impl Iterator<Item = PathBuf> {
+    let hidden = filter().hidden;
+    let git = SEARCH_GITIGNORE.load(std::sync::atomic::Ordering::Relaxed);
+    ignore::WalkBuilder::new(root)
+        .standard_filters(false)
+        .parents(git)
+        .git_ignore(git)
+        .git_exclude(git)
+        .git_global(git)
+        // Also in folders that are not a git repository.
+        .require_git(false)
+        .filter_entry(move |e| {
+            let is_dir = e.file_type().is_some_and(|t| t.is_dir());
+            e.depth() == 0
+                || !is_dir
+                || !e
+                    .file_name()
+                    .to_str()
+                    .is_some_and(|n| hidden.iter().any(|h| h == n))
+        })
+        .sort_by_file_name(|a, b| a.cmp(b))
+        .build()
+        .flatten()
+        .filter(|e| e.file_type().is_some_and(|t| t.is_file()))
+        .map(|e| e.into_path())
+}
+
+/// The file's text, unless it is too large for search, binary or not UTF-8.
+fn read_searchable(path: &Path) -> Option<String> {
+    let limit = SEARCH_FILE.load(std::sync::atomic::Ordering::Relaxed);
+    if std::fs::metadata(path).ok()?.len() > limit {
         return None;
     }
-    let lower = text.to_lowercase();
-    if lower.len() != text.len() {
+    let bytes = std::fs::read(path).ok()?;
+    if bytes.iter().take(8000).any(|b| *b == 0) {
         return None;
     }
-    let mut out = String::with_capacity(text.len());
-    let (mut last, mut count) = (0, 0);
-    for (i, _) in lower.match_indices(&needle) {
-        out.push_str(&text[last..i]);
-        out.push_str(replacement);
-        last = i + needle.len();
-        count += 1;
-    }
-    if count == 0 {
-        return None;
-    }
-    out.push_str(&text[last..]);
-    Some((out, count))
+    String::from_utf8(bytes).ok()
 }
 
 /// What "replace in files" would change under `root`: the text files (same rules as the
-/// search) that contain `query`, with their new content. Nothing is written.
-pub fn plan_replace(root: &Path, query: &str, replacement: &str) -> Vec<ReplacePlan> {
-    let hidden = filter().hidden;
-    let limit = SEARCH_FILE.load(std::sync::atomic::Ordering::Relaxed);
+/// search) with a match, with their new content. Nothing is written.
+pub fn plan_replace(root: &Path, find: &Matcher, replacement: &str) -> Vec<ReplacePlan> {
     let mut plans = Vec::new();
-    let mut stack = vec![root.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        let Ok(rd) = std::fs::read_dir(&dir) else {
+    for path in searchable_files(root) {
+        let Some(original) = read_searchable(&path) else {
             continue;
         };
-        let mut entries: Vec<_> = rd.flatten().collect();
-        entries.sort_by_key(|e| e.file_name());
-        for e in entries {
-            let Ok(ft) = e.file_type() else { continue };
-            let name = e.file_name().to_string_lossy().into_owned();
-            if ft.is_dir() {
-                if !hidden.contains(&name) {
-                    stack.push(e.path());
-                }
-                continue;
-            }
-            let Ok(meta) = e.metadata() else { continue };
-            if !ft.is_file() || meta.len() > limit {
-                continue;
-            }
-            let Ok(bytes) = std::fs::read(e.path()) else {
-                continue;
-            };
-            if bytes.iter().take(8000).any(|b| *b == 0) {
-                continue;
-            }
-            let Ok(text) = String::from_utf8(bytes) else {
-                continue;
-            };
-            if let Some((updated, count)) = replace_in_text(&text, query, replacement) {
-                plans.push(ReplacePlan {
-                    path: e.path(),
-                    original: text,
-                    updated,
-                    count,
-                });
-            }
+        if let Some((updated, count)) = find.replace(&original, replacement) {
+            plans.push(ReplacePlan {
+                path,
+                original,
+                updated,
+                count,
+            });
         }
     }
     plans.sort_by(|a, b| a.path.cmp(&b.path));
@@ -440,85 +436,39 @@ pub fn match_ranges(text: &str, query: &str) -> Vec<std::ops::Range<usize>> {
     out
 }
 
-/// Case-insensitive substring search over the text files under `root`.
-/// Skips ignored folders, symlinked folders, binaries and large files. Returns the
-/// hits (path, then line order) and whether the `max_hits` limit cut it short.
-#[cfg(test)]
-pub fn search_files(root: &Path, query: &str, max_hits: usize) -> (Vec<SearchHit>, bool) {
-    search_files_until(root, query, max_hits, &|| false)
-}
-
-/// `search_files` that gives up (returning what it has) as soon as `stop()` is true; checked
-/// before every file, so a search made stale by more typing does not keep the disk busy.
-pub fn search_files_until(
+/// The lines that match `find` in the text files under `root`, in path then line order, and
+/// whether the `max_hits` limit cut the list short. Gives up (returning what it has) as soon
+/// as `stop()` is true; checked before every file, so a search made stale by more typing does
+/// not keep the disk busy.
+pub fn search_files(
     root: &Path,
-    query: &str,
+    find: &Matcher,
     max_hits: usize,
     stop: &dyn Fn() -> bool,
 ) -> (Vec<SearchHit>, bool) {
-    let needle = query.to_lowercase();
-    let hidden = filter().hidden;
-    let search_limit = SEARCH_FILE.load(std::sync::atomic::Ordering::Relaxed);
     let mut hits = Vec::new();
-    if needle.trim().is_empty() {
-        return (hits, false);
-    }
-    let mut stack = vec![root.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        let Ok(rd) = std::fs::read_dir(&dir) else {
+    for path in searchable_files(root) {
+        if stop() {
+            return (hits, false);
+        }
+        let Some(text) = read_searchable(&path) else {
             continue;
         };
-        let mut entries: Vec<_> = rd.flatten().collect();
-        entries.sort_by_key(|e| e.file_name());
-        let mut subdirs = Vec::new();
-        for e in entries {
-            if stop() {
-                return (hits, false);
-            }
-            let Ok(ft) = e.file_type() else { continue };
-            let name = e.file_name().to_string_lossy().into_owned();
-            if ft.is_dir() {
-                if !hidden.contains(&name) {
-                    subdirs.push(e.path());
+        let lines: Vec<&str> = text.lines().collect();
+        for (line, l) in lines.iter().enumerate() {
+            if find.is_match(l) {
+                if hits.len() >= max_hits {
+                    return (hits, true);
                 }
-                continue;
-            }
-            if !ft.is_file() {
-                continue;
-            }
-            let Ok(meta) = e.metadata() else { continue };
-            if meta.len() > search_limit {
-                continue;
-            }
-            let Ok(bytes) = std::fs::read(e.path()) else {
-                continue;
-            };
-            if bytes.iter().take(8000).any(|b| *b == 0) {
-                continue;
-            }
-            let Ok(text) = String::from_utf8(bytes) else {
-                continue;
-            };
-            let lines: Vec<&str> = text.lines().collect();
-            for (line, l) in lines.iter().enumerate() {
-                if l.to_lowercase().contains(&needle) {
-                    if hits.len() >= max_hits {
-                        return (hits, true);
-                    }
-                    let shown: String = l.trim().chars().take(200).collect();
-                    hits.push(SearchHit {
-                        path: e.path(),
-                        line,
-                        text: shown,
-                        context: context_around(&lines, line),
-                        context_start: line.saturating_sub(CONTEXT_LINES),
-                    });
-                }
+                hits.push(SearchHit {
+                    path: path.clone(),
+                    line,
+                    text: l.trim().chars().take(200).collect(),
+                    context: context_around(&lines, line),
+                    context_start: line.saturating_sub(CONTEXT_LINES),
+                });
             }
         }
-        // Visit subfolders in name order (the stack pops from the end).
-        subdirs.reverse();
-        stack.extend(subdirs);
     }
     (hits, false)
 }
@@ -588,26 +538,19 @@ mod tests {
         d
     }
 
+    fn plain(q: &str) -> Matcher {
+        Matcher::new(q, Default::default()).unwrap()
+    }
+
     #[test]
-    fn replaces_case_insensitively_and_plans_without_writing() {
-        assert_eq!(
-            replace_in_text("Foo foo FOO bar", "foo", "x"),
-            Some(("x x x bar".to_string(), 3))
-        );
-        assert_eq!(replace_in_text("nothing", "foo", "x"), None);
-        assert_eq!(replace_in_text("abc", "", "x"), None);
-        assert_eq!(
-            replace_in_text("a.b a.b", "a.b", "[$0]"),
-            Some(("[$0] [$0]".to_string(), 2)),
-            "the replacement is literal text"
-        );
+    fn plans_a_replace_without_writing() {
         let d = tempdir("replace");
         std::fs::create_dir_all(d.join("node_modules")).unwrap();
         std::fs::write(d.join("a.txt"), "hello Hello").unwrap();
         std::fs::write(d.join("b.txt"), "unrelated").unwrap();
         std::fs::write(d.join("node_modules/c.txt"), "hello").unwrap();
         std::fs::write(d.join("bin.dat"), b"hello\0\0").unwrap();
-        let plans = plan_replace(&d, "hello", "bye");
+        let plans = plan_replace(&d, &plain("hello"), "bye");
         assert_eq!(plans.len(), 1);
         assert_eq!(plans[0].path, d.join("a.txt"));
         assert_eq!((plans[0].updated.as_str(), plans[0].count), ("bye bye", 2));
@@ -790,7 +733,8 @@ mod tests {
         std::fs::write(d.join("src/b.txt"), "nothing\nanother needle here\n").unwrap();
         std::fs::write(d.join("target/c.rs"), "needle in ignored dir").unwrap();
         std::fs::write(d.join("bin.dat"), b"needle\0\0binary").unwrap();
-        let (hits, truncated) = search_files(&d, "NEEDLE", 100);
+        let go = || false;
+        let (hits, truncated) = search_files(&d, &plain("NEEDLE"), 100, &go);
         assert!(!truncated);
         assert_eq!(hits.len(), 2);
         assert_eq!(hits[0].path, d.join("src/a.rs"));
@@ -802,12 +746,43 @@ mod tests {
         assert_eq!(hits[0].context, ["fn main() {}", "let Needle = 1;"]);
         assert_eq!(hits[0].context_start, 0);
         assert_eq!(hits[1].path, d.join("src/b.txt"));
-        let (hits, truncated) = search_files(&d, "needle", 1);
+        let (hits, truncated) = search_files(&d, &plain("needle"), 1, &go);
         assert_eq!(hits.len(), 1);
         assert!(truncated);
-        assert!(search_files(&d, "  ", 10).0.is_empty());
         // A search that is told to stop gives up straight away.
-        assert!(search_files_until(&d, "needle", 100, &|| true).0.is_empty());
+        assert!(search_files(&d, &plain("needle"), 100, &|| true)
+            .0
+            .is_empty());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn project_search_follows_gitignore() {
+        let d = tempdir("gitignore");
+        std::fs::create_dir_all(d.join("dist")).unwrap();
+        std::fs::create_dir_all(d.join("web/out")).unwrap();
+        std::fs::write(d.join(".gitignore"), "/dist\n*.log\n!keep.log\n").unwrap();
+        std::fs::write(d.join("web/.gitignore"), "out/\n").unwrap();
+        for f in [
+            "a.txt",
+            ".env",
+            "x.log",
+            "keep.log",
+            "dist/b.js",
+            "web/c.js",
+            "web/out/d.js",
+        ] {
+            std::fs::write(d.join(f), "needle").unwrap();
+        }
+        let (hits, _) = search_files(&d, &plain("needle"), 100, &|| false);
+        let found: Vec<_> = hits
+            .iter()
+            .map(|h| h.path.strip_prefix(&d).unwrap().to_path_buf())
+            .collect();
+        assert_eq!(
+            found,
+            [".env", "a.txt", "keep.log", "web/c.js"].map(PathBuf::from)
+        );
         let _ = std::fs::remove_dir_all(&d);
     }
 }

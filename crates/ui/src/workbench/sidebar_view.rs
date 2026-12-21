@@ -6,7 +6,7 @@ use crate::widgets::{self, dot, file_icon, glyph, icon_button, rail_button, sect
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::*;
 use gpui_kit::component::input::Input;
-use gpui_kit::component::menu::ContextMenuExt;
+use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::Size;
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -932,6 +932,12 @@ impl Workbench {
             .get(self.active)
             .filter(|t| t.image.is_none() && t.encoding != crate::encoding::Encoding::Utf8)
             .map(|t| t.encoding.label());
+        // How the active file is indented; the menu changes it for this tab.
+        let indent = self
+            .tabs
+            .get(self.active)
+            .filter(|t| t.image.is_none())
+            .map(|t| indent_menu(t.applied.hard_tabs, t.applied.tab_size, cx));
         let branch = self.git.as_ref().map(|g| {
             let mut s = format!("⎇ {}", g.branch);
             if g.ahead > 0 {
@@ -1026,6 +1032,7 @@ impl Workbench {
                     .when(bad, |d| d.text_color(theme.warning))
                     .child(text)
             }))
+            .children(indent)
             .children(encoding.map(|label| {
                 let active = self.active;
                 item("status-encoding")
@@ -1040,4 +1047,39 @@ impl Workbench {
             }))
             .children(file.map(|f| div().px_2().truncate().child(f)))
     }
+}
+
+/// The status bar's "Spaces: 4", with a menu to pick something else.
+fn indent_menu(tabs: bool, width: usize, cx: &mut Context<Workbench>) -> impl IntoElement {
+    let label =
+        |tabs: bool, width: usize| format!("{}: {width}", if tabs { "Tabs" } else { "Spaces" });
+    let me = cx.entity().downgrade();
+    Button::new("status-indent")
+        .ghost()
+        .xsmall()
+        .label(label(tabs, width))
+        .text_color(cx.theme().muted_foreground)
+        .tooltip("How this file is indented. Click to change it.")
+        .dropdown_menu(move |menu, _w, _cx| {
+            [
+                (false, 2),
+                (false, 4),
+                (false, 8),
+                (true, 2),
+                (true, 4),
+                (true, 8),
+            ]
+            .into_iter()
+            .fold(menu, |menu, (t, w)| {
+                let me = me.clone();
+                menu.item(
+                    PopupMenuItem::new(label(t, w))
+                        .checked((t, w) == (tabs, width))
+                        .on_click(move |_, window, cx| {
+                            me.update(cx, |this, cx| this.set_indent(t, w, window, cx))
+                                .ok();
+                        }),
+                )
+            })
+        })
 }

@@ -26,7 +26,7 @@ for s in 16 24 32 48 64 128 256 512; do
   install -Dm644 "$here/packaging/icons/icon-$s.png" "$app/usr/share/icons/hicolor/${s}x${s}/apps/claude-ide.png"
 done
 install -Dm644 "$here/packaging/icons/icon-256.png" "$app/claude-ide.png"
-sed 's|^Exec=.*|Exec=claude-ide|' "$here/packaging/linux/claude-ide.desktop" > "$app/claude-ide.desktop"
+sed 's|^Exec=.*|Exec=claude-ide %F|' "$here/packaging/linux/claude-ide.desktop" > "$app/claude-ide.desktop"
 install -Dm644 "$app/claude-ide.desktop" "$app/usr/share/applications/claude-ide.desktop"
 install -Dm644 "$here/LICENSE-MIT" "$app/usr/share/doc/claude-ide/LICENSE-MIT"
 install -Dm644 "$here/LICENSE-APACHE" "$app/usr/share/doc/claude-ide/LICENSE-APACHE"

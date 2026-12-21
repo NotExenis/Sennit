@@ -41,7 +41,10 @@ history** across all of them, switching explicitly whenever you like.
   multiple cursors with Ctrl+D, go to line, toggle comment, and move, duplicate or delete lines.
   Tabs have a right-click menu (close others, to the right, saved, all) and Ctrl+Shift+T reopens
   the last closed one. Images open in a viewer tab, and Latin-1 (Windows-1252) and UTF-16 files
-  open and are saved back in their own encoding.
+  open and are saved back in their own encoding. Search in files can match case, whole words or a
+  regular expression, and skips what `.gitignore` lists. Each file keeps its own indentation
+  (from `.editorconfig`, or as the file already has it). Unsaved edits come back after a crash.
+  Start it with `claude-ide folder` or `claude-ide file:line`, or use "Open with".
 - **AI chat**: streaming replies, tool-call cards, diffs and one-click revert of what the
   agent changed, several chats at once in tabs (each with its own account, draft and running
   reply), usage meters, retry on another account, and an account switch that replays a

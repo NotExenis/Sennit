@@ -16,6 +16,8 @@ impl Workbench {
         let _t = crate::perf::timer("tick (main thread part)", 2);
         // Also while unfocused: the window size can change then.
         self.save_session(window, cx);
+        self.keep_unsaved(window, cx);
+        crate::launch::set_accepting(self.remote.is_none());
         if !window.is_window_active() {
             return;
         }

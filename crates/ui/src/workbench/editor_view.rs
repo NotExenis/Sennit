@@ -152,6 +152,9 @@ impl Workbench {
                                         icon_button(("close", i), IconName::X, "Close")
                                             .xsmall()
                                             .on_click(cx.listener(move |this, _, window, cx| {
+                                                // Not also a click on the tab: that would call
+                                                // off "close again to discard".
+                                                cx.stop_propagation();
                                                 this.close_tab(i, window, cx)
                                             })),
                                     ),

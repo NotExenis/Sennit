@@ -25,6 +25,14 @@ pub struct SearchHit {
     pub text: String,
 }
 
+/// How a search matches. With `regex` the pattern is a POSIX extended one (`grep -E`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SearchOptions {
+    pub case: bool,
+    pub word: bool,
+    pub regex: bool,
+}
+
 /// Folders never searched (same as the local tree hides).
 const SEARCH_SKIP_DIRS: &[&str] = &[".git", "target", "node_modules", "__pycache__", ".venv"];
 
@@ -306,17 +314,25 @@ fi"#,
         &self,
         root: &str,
         query: &str,
+        opts: SearchOptions,
         max_hits: usize,
     ) -> Result<(Vec<SearchHit>, bool)> {
         let excludes: String = SEARCH_SKIP_DIRS
             .iter()
             .map(|d| format!(" --exclude-dir={d}"))
             .collect();
+        let flags = format!(
+            "{}{}{}",
+            if opts.regex { "E" } else { "F" },
+            if opts.case { "" } else { "i" },
+            if opts.word { "w" } else { "" }
+        );
         // `--null` puts a NUL after the file name, so names containing `:` parse safely.
         let script = format!(
             "cd -- {root} 2>/dev/null || {{ echo 'cannot open folder' >&2; exit 2; }}\n\
-             grep -rIniF --null -s{excludes} -e {q} -- . | head -n {n}",
+             grep -rIn{flags} --null -s{excludes} -e {q} -- . | head -n {n}",
             root = path_expr(root),
+            flags = flags,
             q = sq(query),
             n = max_hits + 1
         );
@@ -600,7 +616,10 @@ mod tests {
         std::fs::write(d.join("bin.dat"), b"find me\0\x01\x02binary").unwrap();
         let root = d.to_string_lossy().into_owned();
 
-        let (hits, cut) = s.search(&root, "FIND me", 50).await.unwrap();
+        let (hits, cut) = s
+            .search(&root, "FIND me", SearchOptions::default(), 50)
+            .await
+            .unwrap();
         assert!(!cut);
         let got: Vec<_> = hits
             .iter()
@@ -624,11 +643,33 @@ mod tests {
             ]
         );
         // The limit cuts the list and says so.
-        let (hits, cut) = s.search(&root, "find me", 1).await.unwrap();
+        let (hits, cut) = s
+            .search(&root, "find me", SearchOptions::default(), 1)
+            .await
+            .unwrap();
         assert_eq!((hits.len(), cut), (1, true));
         // No match is not an error; special characters are literal.
-        assert_eq!(s.search(&root, "a.*b(", 5).await.unwrap(), (vec![], false));
-        assert!(s.search(&format!("{root}/nope"), "x", 5).await.is_err());
+        let any = SearchOptions::default();
+        assert_eq!(
+            s.search(&root, "a.*b(", any, 5).await.unwrap(),
+            (vec![], false)
+        );
+        assert!(s
+            .search(&format!("{root}/nope"), "x", any, 5)
+            .await
+            .is_err());
+        // Match case, whole words and regular expressions.
+        let count = |q: &'static str, case, word, regex| {
+            let (s, root) = (&s, &root);
+            async move {
+                let o = SearchOptions { case, word, regex };
+                s.search(root, q, o, 50).await.unwrap().0.len()
+            }
+        };
+        assert_eq!(count("Find", true, false, false).await, 1);
+        assert_eq!(count("fin", false, true, false).await, 0);
+        assert_eq!(count("find", false, true, false).await, 2);
+        assert_eq!(count("(here|again)$", false, false, true).await, 2);
         let _ = std::fs::remove_dir_all(&d);
     }
 

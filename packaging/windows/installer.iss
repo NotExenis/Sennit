@@ -48,6 +48,11 @@ Type: files; Name: "{autodesktop}\claude-ide.lnk"
 Name: "{autoprograms}\Sennit"; Filename: "{app}\claude-ide.exe"
 Name: "{autodesktop}\Sennit"; Filename: "{app}\claude-ide.exe"; Tasks: desktopicon
 
+; Lists the app under "Open with" in Explorer (it does not become the default for anything).
+[Registry]
+Root: HKA; Subkey: "Software\Classes\Applications\claude-ide.exe"; ValueType: string; ValueName: "FriendlyAppName"; ValueData: "Sennit"; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\Classes\Applications\claude-ide.exe\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\claude-ide.exe"" ""%1"""
+
 [Tasks]
 Name: "desktopicon"; Description: "Create a desktop shortcut"; Flags: unchecked
 

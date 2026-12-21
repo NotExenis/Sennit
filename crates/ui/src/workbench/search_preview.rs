@@ -1,7 +1,6 @@
 //! The card shown when hovering a project-search result: where the hit is, and a few lines
 //! of code around it with the search text marked.
 use crate::widgets::file_icon;
-use crate::workspace;
 use gpui_kit::component::Size;
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -16,7 +15,8 @@ pub(crate) struct SearchPreview {
     /// 0-based line of `lines[0]`.
     pub start: usize,
     pub lines: Vec<String>,
-    pub query: String,
+    /// What was searched for, to mark it.
+    pub find: Option<crate::matcher::Matcher>,
 }
 
 impl SearchPreview {
@@ -63,7 +63,11 @@ impl Render for SearchPreview {
             let n = self.start + i;
             let hit = n == self.line;
             let text = raw.get(indent..).unwrap_or(raw.trim_start()).to_string();
-            let ranges = workspace::match_ranges(&text, &self.query);
+            let ranges = self
+                .find
+                .as_ref()
+                .map(|m| m.ranges(&text))
+                .unwrap_or_default();
             let styled =
                 StyledText::new(text).with_highlights(ranges.into_iter().map(|r| (r, mark)));
             code = code.child(

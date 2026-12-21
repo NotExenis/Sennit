@@ -40,6 +40,7 @@ mod mcp_view;
 mod models;
 mod palette;
 mod pasted;
+mod recover;
 mod remote_ai;
 mod remote_dialog;
 mod restore;
@@ -253,6 +254,8 @@ pub struct Tab {
     pub find_query: String,
     /// How the file is stored, so saving writes it back the same way.
     pub encoding: crate::encoding::Encoding,
+    /// Its indentation and what to tidy on save, where the project or the text says so.
+    pub style: crate::indent::FileStyle,
     /// An image tab: the picture is shown instead of the editor, which stays empty and is
     /// never saved.
     pub image: Option<image_tab::ImageFile>,
@@ -463,6 +466,11 @@ pub struct Workbench {
     pub(crate) search_gen: std::sync::Arc<std::sync::atomic::AtomicU64>,
     /// The text the shown results were found for (the box may have changed since).
     pub(crate) search_query: String,
+    /// The switches in the search box, and what the shown results were found with.
+    pub(crate) search_opts: crate::matcher::Options,
+    pub(crate) search_found: Option<crate::matcher::Matcher>,
+    /// Copies of unsaved edits, in case the app crashes.
+    pub(crate) recovery: recover::Recovery,
     /// Ctrl+wheel movement not yet turned into a zoom step (touchpads send small amounts).
     pub(crate) zoom_wheel: f32,
     /// Search text to highlight in a file once its tab is open.
@@ -620,7 +628,14 @@ pub(crate) fn data_root() -> PathBuf {
 }
 
 impl Workbench {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    /// `folder` is what the app was started with; it is opened instead of the last one.
+    /// `with_files`: it was started with files of this computer, so no server is reconnected.
+    pub fn new(
+        folder: Option<PathBuf>,
+        with_files: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let root = data_root();
         let _ = std::fs::create_dir_all(root.join("accounts"));
         let _ = std::fs::create_dir_all(root.join("scratch"));
@@ -959,6 +974,9 @@ impl Workbench {
             search_running: false,
             search_gen: Default::default(),
             search_query: String::new(),
+            search_opts: Default::default(),
+            search_found: None,
+            recovery: Default::default(),
             zoom_wheel: 0.,
             pending_highlight: None,
             pending_jump: None,
@@ -1215,13 +1233,17 @@ impl Workbench {
             this.theme_choice = t;
             this.apply_theme_choice(cx);
         }
-        if let Some(dir) = workspace {
+        let local = folder.is_some() || with_files;
+        if let Some(dir) = folder.or(workspace) {
             this.set_workspace(dir, window, cx);
         }
         if this.settings.bool("restore_workspace") {
             this.restore_session(session, window, cx);
-            this.restore_remote(window, cx);
+            if !local {
+                this.restore_remote(window, cx);
+            }
         }
+        this.start_recovery(window, cx);
         // Developer aids for screenshot checks: open the palette / run a search at startup.
         #[cfg(debug_assertions)] // developer aid: compiled out of release builds
         match std::env::var("CLAUDE_IDE_SCREEN").as_deref() {

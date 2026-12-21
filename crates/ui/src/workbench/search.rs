@@ -2,6 +2,7 @@
 use super::files::file_name;
 use super::{SidebarMode, Workbench};
 use crate::bridge;
+use crate::matcher::{Matcher, Options};
 use crate::workspace;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::*;
@@ -24,6 +25,7 @@ impl Workbench {
         if self.search_files_input.read(cx).value().trim().is_empty() {
             self.search_hits.clear();
             self.search_query.clear();
+            self.search_found = None;
             self.search_note.clear();
             self.search_running = false;
             self.sync_search_highlights(None, cx);
@@ -79,8 +81,32 @@ impl Workbench {
             line: h.line,
             start: h.context_start,
             lines: h.context.clone(),
-            query: self.search_query.clone(),
+            find: self.search_found.clone(),
         })
+    }
+
+    /// What is in the search box. Spaces around plain text are dropped; in a regular
+    /// expression they count.
+    fn search_text(&self, cx: &App) -> String {
+        let value = self.search_files_input.read(cx).value();
+        if self.search_opts.regex {
+            value.to_string()
+        } else {
+            value.trim().to_string()
+        }
+    }
+
+    /// One of the switches in the search box was clicked: search again with it.
+    fn toggle_search_option(
+        &mut self,
+        flip: fn(&mut Options),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        flip(&mut self.search_opts);
+        self.replace_plan = None;
+        self.run_search(window, cx);
+        cx.notify();
     }
 
     fn next_search_gen(&self) -> u64 {
@@ -96,7 +122,7 @@ impl Workbench {
     /// Searches now (Enter, or typing paused). A newer search makes this one stale: it stops
     /// reading files and its results are dropped.
     pub(crate) fn run_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let query = self.search_files_input.read(cx).value().trim().to_string();
+        let query = self.search_text(cx);
         let Some(root) = self.search_scope.clone().or_else(|| self.workspace.clone()) else {
             self.search_note = "Open a folder to search it.".into();
             cx.notify();
@@ -105,19 +131,37 @@ impl Workbench {
         if query.is_empty() {
             return;
         }
+        let opts = self.search_opts;
+        let find = match Matcher::new(&query, opts) {
+            Ok(m) => m,
+            Err(e) => {
+                // Also makes a search still running stale.
+                self.next_search_gen();
+                self.search_running = false;
+                self.search_hits.clear();
+                self.search_note = e;
+                cx.notify();
+                return;
+            }
+        };
         let gen = self.next_search_gen();
         let gens = self.search_gen.clone();
         let remote = self.remote.clone();
         let max_hits = self.settings.int("search_max_results") as usize;
-        let searched = query.clone();
+        let (searched, found) = (query.clone(), find.clone());
         self.search_running = true;
         self.search_note = "Searching…".into();
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
             let res = bridge::run(async move {
                 if let Some(r) = remote {
+                    let opts = remote::SearchOptions {
+                        case: opts.case,
+                        word: opts.word,
+                        regex: opts.regex,
+                    };
                     return r
-                        .search(&root.to_string_lossy(), &query, max_hits)
+                        .search(&root.to_string_lossy(), &query, opts, max_hits)
                         .await
                         .map(|(hits, cut)| {
                             let hits = hits
@@ -137,7 +181,7 @@ impl Workbench {
                 }
                 tokio::task::spawn_blocking(move || {
                     let stale = || gens.load(std::sync::atomic::Ordering::SeqCst) != gen;
-                    workspace::search_files_until(&root, &query, max_hits, &stale)
+                    workspace::search_files(&root, &find, max_hits, &stale)
                 })
                 .await
                 .map_err(|e| e.to_string())
@@ -164,7 +208,10 @@ impl Workbench {
                             format!("{} matches in {files} files", hits.len())
                         };
                         this.search_hits = hits;
-                        this.sync_search_highlights(Some(&searched), cx);
+                        this.search_found = Some(found);
+                        // The editor can only mark plain text.
+                        let mark = (!opts.regex).then_some(searched.as_str());
+                        this.sync_search_highlights(mark, cx);
                         this.search_query = searched;
                     }
                     Err(e) => {
@@ -181,29 +228,33 @@ impl Workbench {
 
     /// Step one of "replace all": work out what would change and ask before touching files.
     pub(crate) fn begin_replace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let query = self.search_files_input.read(cx).value().trim().to_string();
+        let query = self.search_text(cx);
         let replacement = self.replace_input.read(cx).value().to_string();
         let Some(root) = self.search_scope.clone().or_else(|| self.workspace.clone()) else {
             return;
         };
         let key = (query.clone(), replacement.clone());
+        let find = Matcher::new(&query, self.search_opts);
         if self.remote.is_some() {
             self.search_note = "Replace works on local folders.".into();
             cx.notify();
             return;
         }
-        if query.is_empty() {
-            self.search_note = "Type what to search for first.".into();
-            cx.notify();
-            return;
-        }
+        let find = match find {
+            Ok(m) => m,
+            Err(e) => {
+                self.search_note = e;
+                cx.notify();
+                return;
+            }
+        };
         self.search_note = "Looking for matches…".into();
         self.replace_plan = None;
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
             let plans = bridge::run(async move {
                 tokio::task::spawn_blocking(move || {
-                    workspace::plan_replace(&root, &query, &replacement)
+                    workspace::plan_replace(&root, &find, &replacement)
                 })
                 .await
                 .unwrap_or_default()
@@ -243,7 +294,7 @@ impl Workbench {
             return;
         };
         let now = (
-            self.search_files_input.read(cx).value().trim().to_string(),
+            self.search_text(cx),
             self.replace_input.read(cx).value().to_string(),
         );
         if now != self.replace_key {
@@ -371,6 +422,48 @@ impl Workbench {
         row
     }
 
+    /// Match case, whole words, regular expression: the switches inside the search box.
+    fn search_switches(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let o = self.search_opts;
+        let switch = |id: &'static str, icon: IconName, tip: &'static str, on: bool| {
+            crate::widgets::icon_button(id, icon, tip)
+                .xsmall()
+                .selected(on)
+        };
+        div()
+            .flex()
+            .gap_0p5()
+            .child(
+                switch("search-case", IconName::CaseSensitive, "Match case", o.case).on_click(
+                    cx.listener(|this, _, w, cx| {
+                        this.toggle_search_option(|o| o.case = !o.case, w, cx)
+                    }),
+                ),
+            )
+            .child(
+                switch(
+                    "search-word",
+                    IconName::WholeWord,
+                    "Whole words only",
+                    o.word,
+                )
+                .on_click(cx.listener(|this, _, w, cx| {
+                    this.toggle_search_option(|o| o.word = !o.word, w, cx)
+                })),
+            )
+            .child(
+                switch(
+                    "search-regex",
+                    IconName::Regex,
+                    "Regular expression ($1 in the replacement is the first group)",
+                    o.regex,
+                )
+                .on_click(cx.listener(|this, _, w, cx| {
+                    this.toggle_search_option(|o| o.regex = !o.regex, w, cx)
+                })),
+            )
+    }
+
     pub(crate) fn sidebar_search(
         &mut self,
         window: &mut Window,
@@ -410,8 +503,18 @@ impl Workbench {
             }
             let (path, line) = (h.path.clone(), h.line);
             let bg_path = h.path.clone();
-            let (q1, q2) = (self.search_query.clone(), self.search_query.clone());
-            let (shown, ranges) = hit_excerpt(&h.text, &self.search_query);
+            let ranges = self
+                .search_found
+                .as_ref()
+                .map(|m| m.ranges(&h.text))
+                .unwrap_or_default();
+            // The editor marks plain text only: for a regular expression, what it matched here.
+            let marked = match ranges.first() {
+                Some(r) if self.search_opts.regex => h.text[r.clone()].to_string(),
+                _ => self.search_query.clone(),
+            };
+            let (q1, q2) = (marked.clone(), marked);
+            let (shown, ranges) = hit_excerpt(&h.text, ranges);
             let mark = HighlightStyle {
                 color: Some(theme.foreground),
                 background_color: Some(theme.primary.opacity(0.35)),
@@ -431,7 +534,7 @@ impl Workbench {
                         line: 0,
                         start: 0,
                         lines: Vec::new(),
-                        query: String::new(),
+                        find: None,
                     });
                 card.view(cx)
             };
@@ -519,7 +622,8 @@ impl Workbench {
                 div().flex().gap_2().child(
                     div().flex_1().child(
                         Input::new(&self.search_files_input)
-                            .prefix(crate::widgets::glyph(IconName::Search, &theme)),
+                            .prefix(crate::widgets::glyph(IconName::Search, &theme))
+                            .suffix(self.search_switches(cx)),
                     ),
                 ),
             )
@@ -546,8 +650,10 @@ const LEAD: usize = 10;
 
 /// The text shown for a hit and where the matches are in it. When the first match starts far
 /// into the line, the start is cut (marked with "…") so the match is visible in a narrow panel.
-fn hit_excerpt(text: &str, query: &str) -> (String, Vec<std::ops::Range<usize>>) {
-    let ranges = workspace::match_ranges(text, query);
+fn hit_excerpt(
+    text: &str,
+    ranges: Vec<std::ops::Range<usize>>,
+) -> (String, Vec<std::ops::Range<usize>>) {
     let Some(first) = ranges.first() else {
         return (text.to_string(), ranges);
     };
@@ -571,6 +677,10 @@ fn hit_excerpt(text: &str, query: &str) -> (String, Vec<std::ops::Range<usize>>)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn hit_excerpt(text: &str, query: &str) -> (String, Vec<std::ops::Range<usize>>) {
+        super::hit_excerpt(text, workspace::match_ranges(text, query))
+    }
 
     #[core::prelude::v1::test]
     fn short_lines_are_shown_whole() {

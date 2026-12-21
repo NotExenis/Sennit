@@ -3,6 +3,7 @@ use super::image_tab::{self, ImageFile};
 use super::{EditorConfig, Screen, SidebarMode, Tab, Workbench};
 use crate::bridge;
 use crate::encoding::Encoding;
+use crate::indent::FileStyle;
 use crate::workspace::{self, Entry};
 use gpui_kit::component::input::{EditorState, InputEvent, Position, TabSize};
 use gpui_kit::*;
@@ -59,7 +60,7 @@ pub(super) async fn read_text(
 
 /// A file read for a tab.
 pub(crate) enum Opened {
-    Text(String, Encoding),
+    Text(String, Encoding, FileStyle),
     Image(ImageFile),
 }
 
@@ -69,6 +70,7 @@ pub(super) async fn load_for_tab(
     remote: Option<std::sync::Arc<remote::Session>>,
     path: &Path,
 ) -> Result<(Opened, Option<remote::FileStamp>), String> {
+    let is_local = remote.is_none();
     let (bytes, stamp) = match remote {
         Some(r) => {
             let (bytes, stamp) = r
@@ -83,7 +85,12 @@ pub(super) async fn load_for_tab(
         return image_tab::decode(bytes).map(|f| (Opened::Image(f), stamp));
     }
     let (text, enc) = crate::encoding::decode(&bytes)?;
-    Ok((Opened::Text(text, enc), stamp))
+    let style = if is_local {
+        FileStyle::of(path, &text)
+    } else {
+        crate::indent::detect(&text)
+    };
+    Ok((Opened::Text(text, enc, style), stamp))
 }
 
 /// Which tabs a "close several" command closes.
@@ -244,6 +251,7 @@ impl Workbench {
         self.editor_notice.clear();
         self.load_dir(dir, window, cx);
         self.lsp_sync(window, cx);
+        self.recover_remote(window, cx);
         cx.notify();
     }
 
@@ -608,6 +616,7 @@ impl Workbench {
     /// which only `apply_pending_highlight` sets up); an open find bar belongs to the user.
     pub(crate) fn sync_search_highlights(&mut self, query: Option<&str>, cx: &mut Context<Self>) {
         let query = query.filter(|q| !q.is_empty());
+        let opts = self.search_opts;
         for t in &mut self.tabs {
             let s = t.editor.read(cx).search_session();
             if !s.is_active() || s.open {
@@ -619,7 +628,10 @@ impl Workbench {
                     // No find-as-you-type jump: the user is in the search panel, not here.
                     t.find_query = q.to_string();
                     let q = q.to_string();
-                    editor.update(cx, |s, cx| s.set_search_query(q, true, cx));
+                    editor.update(cx, |s, cx| {
+                        s.set_search_query(q, !opts.case, cx);
+                        s.set_search_whole_word(opts.word, cx);
+                    });
                 }
                 None => editor.update(cx, |s, cx| s.close_search(cx)),
             }
@@ -629,7 +641,7 @@ impl Workbench {
     /// Highlights the search text in a file opened from the search results, once its tab
     /// exists: every match is marked, without opening the find bar, so typing still goes to
     /// the code. The marks stay until the search box changes or is cleared (or the find bar
-    /// is opened and closed). Case-insensitive, like the project search.
+    /// is opened and closed). Follows the switches of the project search.
     fn apply_pending_highlight(&mut self, cx: &mut Context<Self>) {
         let Some((path, query)) = self.pending_highlight.clone() else {
             return;
@@ -645,7 +657,11 @@ impl Workbench {
         t.find_query = query.clone();
         let editor = t.editor.clone();
         self.pending_highlight = None;
-        editor.update(cx, |s, cx| s.set_search_query(query, true, cx));
+        let opts = self.search_opts;
+        editor.update(cx, |s, cx| {
+            s.set_search_query(query, !opts.case, cx);
+            s.set_search_whole_word(opts.word, cx);
+        });
     }
 
     /// Keeps an open tab (no longer a preview) and puts its cursor on `line` if given, without
@@ -740,9 +756,9 @@ impl Workbench {
         let _t = crate::perf::timer("add_tab", 1);
         // An image tab gets an empty editor too, so code that walks the tabs needs no
         // special case; it is never shown, edited or saved.
-        let (text, encoding, image) = match file {
-            Opened::Text(text, enc) => (text, enc, None),
-            Opened::Image(f) => (String::new(), Encoding::Utf8, Some(f)),
+        let (text, encoding, style, image) = match file {
+            Opened::Text(text, enc, style) => (text, enc, style, None),
+            Opened::Image(f) => (String::new(), Encoding::Utf8, FileStyle::default(), Some(f)),
         };
         let lang = if image.is_some() {
             "text"
@@ -753,7 +769,7 @@ impl Workbench {
         // Configure the empty editor first: changing wrapping or folding after the text is in
         // makes the editor lay the whole document out again.
         let lines = text.bytes().filter(|b| *b == b'\n').count() + 1;
-        let config = self.editor_config(lines);
+        let config = self.editor_config(lines, &style);
         let _p = crate::perf::timer("  configure_editor", 1);
         self.configure_editor(&editor, None, &config, window, cx);
         drop(_p);
@@ -836,6 +852,7 @@ impl Workbench {
             gutter_key: None,
             find_query: String::new(),
             encoding,
+            style,
             image,
             _sub: sub,
             _find: cx.observe(&editor_for_find, |this, editor, cx| {
@@ -1003,8 +1020,9 @@ impl Workbench {
         };
         match file {
             Opened::Image(f) => t.image = Some(f),
-            Opened::Text(text, enc) => {
+            Opened::Text(text, enc, style) => {
                 t.encoding = enc;
+                t.style = style;
                 let ed = t.editor.clone();
                 if ed.read(cx).value().as_ref() != text.as_str() {
                     ed.update(cx, |s, cx| s.set_value(text, window, cx));
@@ -1016,6 +1034,7 @@ impl Workbench {
         if stamp.is_some() {
             t.stamp = stamp;
         }
+        self.reconfigure_tab(i, window, cx);
         cx.notify();
     }
 
@@ -1033,13 +1052,14 @@ impl Workbench {
     /// The editor options the settings ask for, adjusted for a file of `lines` lines: word
     /// wrap lays out the whole document at once and takes seconds on a big file, and folding,
     /// indent guides and whitespace marks are also work that grows with the file.
-    pub(crate) fn editor_config(&self, lines: usize) -> EditorConfig {
+    pub(crate) fn editor_config(&self, lines: usize, style: &FileStyle) -> EditorConfig {
         let s = &self.settings;
+        let style = self.style_in_use(style);
         let (wrap_ok, extras_ok) = size_limits(lines);
         let huge = !extras_ok;
         EditorConfig {
-            tab_size: s.int("tab_size") as usize,
-            hard_tabs: !s.bool("insert_spaces"),
+            tab_size: style.width.unwrap_or(s.int("tab_size") as usize),
+            hard_tabs: style.tabs.unwrap_or(!s.bool("insert_spaces")),
             wrap: s.bool("soft_wrap") && wrap_ok,
             numbers: s.bool("line_numbers"),
             guides: s.bool("indent_guides") && !huge,
@@ -1048,6 +1068,33 @@ impl Workbench {
             close: s.bool("auto_close_brackets"),
             smart: s.bool("smart_indent"),
         }
+    }
+
+    /// A file's own style, or nothing when the user switched following it off.
+    fn style_in_use(&self, style: &FileStyle) -> FileStyle {
+        if self.settings.bool("file_indent") {
+            *style
+        } else {
+            FileStyle::default()
+        }
+    }
+
+    /// Sets how the active tab is indented (status bar), until it is closed.
+    pub(crate) fn set_indent(
+        &mut self,
+        tabs: bool,
+        width: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let i = self.active;
+        let Some(t) = self.tabs.get_mut(i) else {
+            return;
+        };
+        t.style.tabs = Some(tabs);
+        t.style.width = Some(width);
+        self.reconfigure_tab(i, window, cx);
+        cx.notify();
     }
 
     /// Applies editor options, calling only the setters whose value differs from `prev`
@@ -1111,12 +1158,16 @@ impl Workbench {
     /// Re-applies the editor options of every open tab after a settings change.
     pub(crate) fn reconfigure_tabs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         for i in 0..self.tabs.len() {
-            let cfg = self.editor_config(self.tabs[i].lines);
-            if cfg != self.tabs[i].applied {
-                let (editor, prev) = (self.tabs[i].editor.clone(), self.tabs[i].applied.clone());
-                self.configure_editor(&editor, Some(&prev), &cfg, window, cx);
-                self.tabs[i].applied = cfg;
-            }
+            self.reconfigure_tab(i, window, cx);
+        }
+    }
+
+    fn reconfigure_tab(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let cfg = self.editor_config(self.tabs[i].lines, &self.tabs[i].style);
+        if cfg != self.tabs[i].applied {
+            let (editor, prev) = (self.tabs[i].editor.clone(), self.tabs[i].applied.clone());
+            self.configure_editor(&editor, Some(&prev), &cfg, window, cx);
+            self.tabs[i].applied = cfg;
         }
     }
 
@@ -1180,15 +1231,29 @@ impl Workbench {
         }
         let (path, editor, saved_gen) = (tab.path.clone(), tab.editor.clone(), tab.edit_gen);
         let encoding = tab.encoding;
+        let style = self.style_in_use(&tab.style);
         let original = editor.read(cx).value().to_string();
         let text = if auto {
             original.clone()
         } else {
-            workspace::prepare_for_save(
-                &original,
-                self.settings.bool("trim_trailing_whitespace"),
-                self.settings.bool("final_newline"),
-            )
+            let trim = style
+                .trim
+                .unwrap_or(self.settings.bool("trim_trailing_whitespace"));
+            match style.final_newline {
+                // `.editorconfig` only asks for a newline at the end, not for a single one.
+                Some(add) => {
+                    let mut text = workspace::prepare_for_save(&original, trim, false);
+                    if add && !text.is_empty() && !text.ends_with('\n') {
+                        text.push_str(if text.contains("\r\n") { "\r\n" } else { "\n" });
+                    }
+                    text
+                }
+                None => workspace::prepare_for_save(
+                    &original,
+                    trim,
+                    self.settings.bool("final_newline"),
+                ),
+            }
         };
         let bytes = match crate::encoding::encode(&text, encoding) {
             Ok(b) => b,
@@ -1359,6 +1424,7 @@ impl Workbench {
             .map(|t| file_name(&t.path))
             .collect();
         if dirty.is_empty() || self.quit_armed {
+            self.drop_copies();
             self.mount = None; // unmount any sshfs mount before the window closes
             if let Some(r) = &self.remote {
                 r.disconnect_blocking();

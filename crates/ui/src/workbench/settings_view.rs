@@ -58,6 +58,7 @@ impl Workbench {
             s.int("max_file_mb") as u64 * 1024 * 1024,
             s.int("search_max_file_kb") as u64 * 1024,
         );
+        crate::workspace::set_search_gitignore(s.bool("search_gitignore"));
         remote::set_options(
             s.int("ssh_persist_hours") as u32,
             s.int("ssh_connect_timeout") as u32,
@@ -182,6 +183,7 @@ impl Workbench {
             Err(e) => {
                 self.update_status =
                     UpdateStatus::Failed(format!("could not start {}: {e}", program.display()));
+                self.resume_copies();
                 cx.notify();
             }
         }

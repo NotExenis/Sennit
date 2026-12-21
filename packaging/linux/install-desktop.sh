@@ -22,7 +22,7 @@ bin="${1:-$here/target/release/ui}"
 bin="$(cd "$(dirname "$bin")" && pwd)/$(basename "$bin")"
 
 mkdir -p "$apps"
-sed "s|^Exec=.*|Exec=\"$bin\"|" "$here/packaging/linux/claude-ide.desktop" > "$apps/claude-ide.desktop"
+sed "s|^Exec=.*|Exec=\"$bin\" %F|" "$here/packaging/linux/claude-ide.desktop" > "$apps/claude-ide.desktop"
 for s in 16 24 32 48 64 128 256 512; do
   install -Dm644 "$here/packaging/icons/icon-$s.png" "$icons/${s}x${s}/apps/claude-ide.png"
 done

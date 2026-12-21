@@ -48,6 +48,28 @@ whose 256 bytes all map to distinct characters, so an unedited file is saved bac
 status bar item switches the tab to UTF-8. Closed tabs (user closes only, not files that vanished)
 are remembered with their cursor line for Ctrl+Shift+T, cleared when the folder changes host.
 
+Unsaved edits (`recovery.rs`, `workbench/recover.rs`): every two seconds tabs with new unsaved edits
+are copied to `<data>/unsaved/<instance>/` (readable by the user only), and copies of saved or closed
+tabs are deleted. Each running app holds a file lock in its folder; at startup the folders nobody
+holds (their app crashed) are taken over and their copies come back as unsaved tabs, those of files
+on a server once it is connected. Quitting after the unsaved-changes warning deletes them.
+
+Starting with paths (`launch.rs`): the first app to start holds `<data>/instance.lock`. A later start
+with only files leaves a request in `<data>/open-requests/`, which the first app picks up (it looks
+four times a second, unless it shows a folder on a server); without an answer in 1.5 s the new process
+opens the files itself. A folder, or no arguments, always starts a separate window. macOS sends files
+through `on_open_urls` instead.
+
+Indentation (`indent.rs`): `load_for_tab` works out a `FileStyle`: `.editorconfig` first (local files),
+then what the text shows, then the settings. It also carries `.editorconfig`'s trailing-whitespace and
+final-newline rules for saving. The status bar shows it and can change it for the tab. An edited
+`.editorconfig` applies to files opened (or reloaded) after that.
+
+Project search (`matcher.rs`, `workspace::search_files`): one `Matcher` (plain or regex, case, whole
+word) is used line by line for searching, marking and replacing, so they always agree. Files are
+walked with the `ignore` crate. On a server it is `grep` with the same switches (`-E` syntax), the
+fixed list of skipped folders and no `.gitignore`.
+
 Language servers (`workbench/lsp_glue.rs`): one per language family (`lsp::servers::server_key`),
 started for the open local folder when a file of that language opens, and only if it is installed
 (nothing is downloaded; remote folders get none). Each open file is synced with full-text changes

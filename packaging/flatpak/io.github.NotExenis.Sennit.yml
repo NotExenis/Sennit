@@ -40,7 +40,7 @@ modules:
             install -Dm644 "$f" "/app/share/icons/hicolor/$size/apps/io.github.NotExenis.Sennit.${f##*.}"
           done
         done
-      - sed -e 's|^Exec=.*|Exec=claude-ide|' -e 's|^Icon=.*|Icon=io.github.NotExenis.Sennit|'
+      - sed -e 's|^Exec=.*|Exec=claude-ide %F|' -e 's|^Icon=.*|Icon=io.github.NotExenis.Sennit|'
         share/applications/claude-ide.desktop > io.github.NotExenis.Sennit.desktop
       - install -Dm644 io.github.NotExenis.Sennit.desktop /app/share/applications/io.github.NotExenis.Sennit.desktop
       - install -Dm644 share/metainfo/io.github.NotExenis.Sennit.metainfo.xml

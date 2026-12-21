@@ -9,13 +9,17 @@ mod export;
 mod ext_completions;
 mod format;
 mod git;
+mod indent;
 mod keymap;
+mod launch;
 mod layout;
 mod login_path;
 mod lsp_providers;
+mod matcher;
 mod perf;
 mod provider;
 mod recent;
+mod recovery;
 mod reorder;
 mod session;
 mod settings;
@@ -33,39 +37,54 @@ use workbench::Workbench;
 fn main() {
     // Before anything else starts a thread (it changes the environment).
     login_path::adopt_login_shell_path();
-    gpui_kit::application()
-        .with_assets(gpui_kit::assets::AllAssets)
-        .run(|cx| {
-            gpui_kit::init(cx);
-            theme::install(cx);
-            // Shortcuts are installed by the workbench once it has read the user's changes.
-            // The size (and maximized state) the app was closed with, else a default.
-            let bounds = workbench::saved_window_bounds(cx).unwrap_or_else(|| {
-                WindowBounds::Windowed(Bounds::centered(None, size(px(1280.), px(800.)), cx))
-            });
-            let options = WindowOptions {
-                window_bounds: Some(bounds),
-                // Our own title bar: no system decorations (client-side), drawn by
-                // `Workbench::view_titlebar`.
-                titlebar: Some(TitlebarOptions {
-                    title: Some(brand::APP_NAME.into()),
-                    ..gpui_kit::component::TitleBar::title_bar_options()
-                }),
-                window_min_size: Some(size(px(900.), px(560.))),
-                app_id: Some(brand::APP_ID.into()),
-                window_decorations: Some(WindowDecorations::Client),
-                ..gpui_kit::component::TitleBar::window_options()
-            };
-            gpui_kit::open_window(options, cx, |window, cx| {
-                cx.new(|cx| Workbench::new(window, cx))
-            })
-            .detach_and_log_err(cx);
-            cx.on_window_closed(|cx, _id| {
-                if cx.windows().is_empty() {
-                    cx.quit();
-                }
-            })
-            .detach();
-            cx.activate(true);
+    let cwd = std::env::current_dir().unwrap_or_default();
+    let args = std::env::args_os()
+        .skip(1)
+        .map(|a| a.to_string_lossy().into_owned());
+    let mut start = launch::Launch::parse(args, &cwd);
+    let instance = launch::Instance::join(&workbench::data_root());
+    if instance.hand_over(&start) {
+        return;
+    }
+    instance.answer();
+    // The folder is needed before the window exists; files are opened once it is up.
+    let folder = start.folder.take();
+    let started_with_files = !start.files.is_empty();
+    launch::send(start);
+    let app = gpui_kit::application().with_assets(gpui_kit::assets::AllAssets);
+    // macOS sends files here instead of as arguments, also while the app runs.
+    app.on_open_urls(|urls| launch::send(launch::Launch::parse(urls, std::path::Path::new("/"))));
+    app.run(move |cx| {
+        gpui_kit::init(cx);
+        theme::install(cx);
+        // Shortcuts are installed by the workbench once it has read the user's changes.
+        // The size (and maximized state) the app was closed with, else a default.
+        let bounds = workbench::saved_window_bounds(cx).unwrap_or_else(|| {
+            WindowBounds::Windowed(Bounds::centered(None, size(px(1280.), px(800.)), cx))
         });
+        let options = WindowOptions {
+            window_bounds: Some(bounds),
+            // Our own title bar: no system decorations (client-side), drawn by
+            // `Workbench::view_titlebar`.
+            titlebar: Some(TitlebarOptions {
+                title: Some(brand::APP_NAME.into()),
+                ..gpui_kit::component::TitleBar::title_bar_options()
+            }),
+            window_min_size: Some(size(px(900.), px(560.))),
+            app_id: Some(brand::APP_ID.into()),
+            window_decorations: Some(WindowDecorations::Client),
+            ..gpui_kit::component::TitleBar::window_options()
+        };
+        gpui_kit::open_window(options, cx, move |window, cx| {
+            cx.new(|cx| Workbench::new(folder, started_with_files, window, cx))
+        })
+        .detach_and_log_err(cx);
+        cx.on_window_closed(|cx, _id| {
+            if cx.windows().is_empty() {
+                cx.quit();
+            }
+        })
+        .detach();
+        cx.activate(true);
+    });
 }

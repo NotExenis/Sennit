@@ -159,6 +159,7 @@ pub const DEFS: &[Def] = &[
     n("editor_font_size", "Editor", "Font size", "Text size of the code. Ctrl+mouse wheel over the code changes it too, Ctrl+0 resets it.", 13, 8, 32, 1, "px"),
     n("tab_size", "Editor", "Tab size", "Columns per indent level.", 4, 1, 8, 1, "columns"),
     b("insert_spaces", "Editor", "Indent with spaces", "Insert spaces when you press Tab. Turn off to insert tab characters.", true),
+    b("file_indent", "Editor", "Follow each file's own style", "Use the indentation a project's .editorconfig asks for, or else what the file already has. Tab size and Indent with spaces are for files that show neither. The .editorconfig also decides about trailing whitespace and the final newline.", true),
     b("indent_guides", "Editor", "Indent guides", "Draw vertical lines at each indent level.", true),
     b("show_whitespace", "Editor", "Show whitespace", "Mark spaces and tabs.", false),
     b("code_folding", "Editor", "Code folding", "Let blocks be collapsed from the gutter.", true),
@@ -216,6 +217,7 @@ pub const DEFS: &[Def] = &[
     n("sidebar_width", "Explorer", "Side bar width", "Starting width of the side bar when it has a side to itself. Drag the edge next to it to resize.", 256, 180, 640, 8, "px"),
     // ---- Search ----
     n("search_max_results", "Search", "Most results", "Project search stops after this many matches.", 300, 50, 5000, 50, "matches"),
+    b("search_gitignore", "Search", "Skip files git ignores", "Project search leaves out what .gitignore files list, such as build output. Local folders only.", true),
     n("search_max_file_kb", "Search", "Largest file searched", "Bigger files are skipped by project search.", 1024, 64, 8192, 64, "KB"),
     // ---- Terminal ----
     n("terminal_font_size", "Terminal", "Font size", "Text size inside the terminal.", 13, 8, 28, 1, "px"),

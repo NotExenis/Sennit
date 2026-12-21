@@ -17,6 +17,19 @@ pub enum Encoding {
 }
 
 impl Encoding {
+    /// The encoding with this `label`.
+    pub fn from_label(label: &str) -> Option<Self> {
+        [
+            Encoding::Utf8,
+            Encoding::Utf8Bom,
+            Encoding::Utf16Le,
+            Encoding::Utf16Be,
+            Encoding::Windows1252,
+        ]
+        .into_iter()
+        .find(|e| e.label() == label)
+    }
+
     /// The name shown in the status bar.
     pub fn label(self) -> &'static str {
         match self {

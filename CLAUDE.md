@@ -59,6 +59,9 @@ Dependency direction: `ui -> lsp`, `ui -> extensions`, `ui -> agents`, `ui -> st
 ## Dependencies added for editor features (justification)
 `lsp-types` and `serde` in `lsp` (already in the tree through gpui-component; the LSP message types), `image` in ui (pasted images: decode, scale, re-encode; image tabs read the size from the header; already in the tree through gpui, whose features include ours), `base64` in agents (images sent inline to the Claude CLI; already in the tree through `remote`).
 
+## Dependencies added for search and file style (justification)
+`regex` (project search patterns; already in the tree through gpui), `ignore` (walks folders the way git sees them, `.gitignore` rules are too subtle to write by hand; was already built for a proc macro) and `globset` (comes with `ignore`; `.editorconfig` section names) in ui.
+
 ## Code style
 
 - `cargo fmt` and `cargo clippy --all-targets -- -D warnings` must pass before finishing a task.
