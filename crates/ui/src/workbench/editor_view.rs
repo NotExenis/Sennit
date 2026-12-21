@@ -1,8 +1,9 @@
 use super::files::file_name;
-use super::Workbench;
+use super::{Tab, Workbench};
 use crate::widgets::{file_icon, icon_button};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::Editor;
+use gpui_kit::component::menu::ContextMenuExt;
 use gpui_kit::component::Size;
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -35,6 +36,8 @@ impl Workbench {
             let dirty = t.dirty;
             let preview = t.preview;
             let lifted = self.dragging_tab == Some(i);
+            let menu_target = self.tab_target(i);
+            let menu_me = me.clone();
             let me = me.clone();
             tabs = tabs.child(
                 div()
@@ -153,7 +156,11 @@ impl Workbench {
                                             })),
                                     ),
                             ),
-                    ),
+                    )
+                    .context_menu(move |menu, _w, _cx| match &menu_target {
+                        Some(t) => super::context_menu::build_tab_menu(menu, t, &menu_me),
+                        None => menu,
+                    }),
             );
         }
 
@@ -218,12 +225,7 @@ impl Workbench {
                         .min_w_0()
                         .h_full()
                         .relative()
-                        .child(
-                            Editor::new(&tab.editor)
-                                .h(relative(1.))
-                                .bordered(false)
-                                .text_size(code_size),
-                        )
+                        .child(tab_body(tab, code_size, cx))
                         .child(zoom_wheel_catcher(cx.entity().downgrade())),
                 )
                 .children(side)
@@ -236,6 +238,18 @@ impl Workbench {
             col = col.child(tabs);
         }
         col.child(body)
+    }
+}
+
+/// What a tab shows: its editor, or the picture of an image file.
+pub(crate) fn tab_body(tab: &Tab, code_size: Pixels, cx: &App) -> AnyElement {
+    match &tab.image {
+        Some(f) => super::image_tab::view(f, cx),
+        None => Editor::new(&tab.editor)
+            .h(relative(1.))
+            .bordered(false)
+            .text_size(code_size)
+            .into_any_element(),
     }
 }
 

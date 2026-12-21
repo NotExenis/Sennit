@@ -36,7 +36,7 @@ serde_json = "1"
 # SHA-256 of downloaded updates (already in the tree through the extensions crate).
 sha2 = "0.10"
 # Pasted images: decode, scale down, re-encode (already in the tree through gpui, same features).
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "tiff"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "tiff", "ico"] }
 
 [build-dependencies]
 # Windows only (icon, manifest, version info); already in the tree through gpui.

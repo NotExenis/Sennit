@@ -38,6 +38,16 @@ step). They are bound in the `Input && mode == editor` key context only. The sid
 (`workbench/side_pane.rs`) shows a second open tab or a live Markdown preview; one editor state is
 never drawn twice. Format document (`format.rs`) pipes the text through an installed formatter.
 
+Tabs are read by `files::load_for_tab`. Image files (by extension, format checked from the
+contents) become image tabs (`workbench/image_tab.rs`): the picture is drawn instead of the editor,
+which stays empty and is never edited or saved (`save_tab`, the line commands, format and the gutter
+skip them). Other files are decoded by `encoding.rs`: UTF-8 (with or without BOM), UTF-16 with a
+BOM, a zero byte in the first 8 KB means binary (refused), anything else is read as Windows-1252,
+whose 256 bytes all map to distinct characters, so an unedited file is saved back byte for byte.
+`Tab.encoding` is used again on save; a character Windows-1252 cannot store stops the save, and the
+status bar item switches the tab to UTF-8. Closed tabs (user closes only, not files that vanished)
+are remembered with their cursor line for Ctrl+Shift+T, cleared when the folder changes host.
+
 Language servers (`workbench/lsp_glue.rs`): one per language family (`lsp::servers::server_key`),
 started for the open local folder when a file of that language opens, and only if it is installed
 (nothing is downloaded; remote folders get none). Each open file is synced with full-text changes

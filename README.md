@@ -39,6 +39,9 @@ history** across all of them, switching explicitly whenever you like.
   gopls and others) give problems, completion, hover, go to definition, find references and
   rename. Also: split editor, Markdown preview, format document (rustfmt, prettier, ruff...),
   multiple cursors with Ctrl+D, go to line, toggle comment, and move, duplicate or delete lines.
+  Tabs have a right-click menu (close others, to the right, saved, all) and Ctrl+Shift+T reopens
+  the last closed one. Images open in a viewer tab, and Latin-1 (Windows-1252) and UTF-16 files
+  open and are saved back in their own encoding.
 - **AI chat**: streaming replies, tool-call cards, diffs and one-click revert of what the
   agent changed, usage meters, retry on another account, and an account switch that replays a
   condensed transcript so the new account has the context. Pick the model for each provider,

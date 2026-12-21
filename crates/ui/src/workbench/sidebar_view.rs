@@ -921,8 +921,17 @@ impl Workbench {
                 .unwrap_or(&t.path)
                 .display()
                 .to_string();
-            format!("{rel}  ·  {}", crate::workspace::language_name(&t.path))
+            match &t.image {
+                Some(f) => format!("{rel}  ·  {}", f.summary()),
+                None => format!("{rel}  ·  {}", crate::workspace::language_name(&t.path)),
+            }
         });
+        // Files not stored as plain UTF-8 say so; a click saves them as UTF-8 from then on.
+        let encoding = self
+            .tabs
+            .get(self.active)
+            .filter(|t| t.image.is_none() && t.encoding != crate::encoding::Encoding::Utf8)
+            .map(|t| t.encoding.label());
         let branch = self.git.as_ref().map(|g| {
             let mut s = format!("⎇ {}", g.branch);
             if g.ahead > 0 {
@@ -1016,6 +1025,18 @@ impl Workbench {
                     .truncate()
                     .when(bad, |d| d.text_color(theme.warning))
                     .child(text)
+            }))
+            .children(encoding.map(|label| {
+                let active = self.active;
+                item("status-encoding")
+                    .tooltip(|window, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new(
+                            "This file is not stored as plain UTF-8. Click to save it as UTF-8 from now on.",
+                        )
+                        .build(window, cx)
+                    })
+                    .on_click(cx.listener(move |this, _, _w, cx| this.convert_to_utf8(active, cx)))
+                    .child(label)
             }))
             .children(file.map(|f| div().px_2().truncate().child(f)))
     }

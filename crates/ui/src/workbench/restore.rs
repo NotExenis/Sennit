@@ -2,7 +2,7 @@
 //! window size) and bringing it back at the next start. The format lives in
 //! `crate::session`.
 
-use super::files::read_text;
+use super::files::load_for_tab;
 use super::{SidebarMode, Workbench};
 use crate::bridge;
 use crate::session::{SavedTab, SavedWindow, Session, MAX_TABS, SETTING};
@@ -153,7 +153,7 @@ impl Workbench {
             let read = bridge::run(async move {
                 let mut out = Vec::with_capacity(paths.len());
                 for p in paths {
-                    out.push(read_text(None, &p).await.ok());
+                    out.push(load_for_tab(None, &p).await.ok());
                 }
                 out
             })
@@ -161,9 +161,9 @@ impl Workbench {
             .unwrap_or_default();
             this.update_in(cx, |this, window, cx| {
                 for (t, file) in tabs.iter().zip(read) {
-                    let Some((text, stamp)) = file else { continue };
+                    let Some((file, stamp)) = file else { continue };
                     let path = PathBuf::from(&t.path);
-                    this.add_tab(path.clone(), text, stamp, t.preview, window, cx);
+                    this.add_tab(path.clone(), file, stamp, t.preview, window, cx);
                     if let Some(tab) = this.tabs.iter().find(|x| x.path == path) {
                         tab.editor.update(cx, |e, cx| {
                             e.set_cursor_position(Position::new(t.line, t.col), window, cx)
@@ -172,8 +172,10 @@ impl Workbench {
                 }
                 if let Some(i) = this.tabs.iter().position(|x| x.path == active_path) {
                     this.active = i;
-                    let editor = this.tabs[i].editor.clone();
-                    editor.update(cx, |e, cx| e.focus(window, cx));
+                    if this.tabs[i].image.is_none() {
+                        let editor = this.tabs[i].editor.clone();
+                        editor.update(cx, |e, cx| e.focus(window, cx));
+                    }
                 }
                 this.restoring = false;
                 cx.notify();

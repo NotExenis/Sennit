@@ -33,6 +33,7 @@ mod files;
 mod fs_ops;
 mod gutter;
 mod hosts;
+mod image_tab;
 mod keys_view;
 mod mcp_view;
 mod models;
@@ -102,6 +103,10 @@ actions!(
         Save,
         OpenFolder,
         CloseTab,
+        ReopenClosedTab,
+        CloseOtherTabs,
+        CloseSavedTabs,
+        CloseAllTabs,
         TogglePalette,
         NewChatAction,
         ToggleChatPane,
@@ -242,6 +247,11 @@ pub struct Tab {
     pub gutter_key: Option<gutter::GutterKey>,
     /// The find-bar text last acted on, so the editor jumps to a match only when it changes.
     pub find_query: String,
+    /// How the file is stored, so saving writes it back the same way.
+    pub encoding: crate::encoding::Encoding,
+    /// An image tab: the picture is shown instead of the editor, which stays empty and is
+    /// never saved.
+    pub image: Option<image_tab::ImageFile>,
     pub _sub: Subscription,
     pub _find: Subscription,
 }
@@ -394,6 +404,8 @@ pub struct Workbench {
     pub(crate) active: usize,
     /// A dirty tab whose close was requested once; a second request discards it.
     pub(crate) pending_close: Option<PathBuf>,
+    /// Tabs closed by the user, newest last, with their cursor line (Ctrl+Shift+T).
+    pub(crate) closed_tabs: Vec<(PathBuf, usize)>,
     pub(crate) editor_notice: String,
     // tree operations
     pub(crate) tree_selected: Option<PathBuf>,
@@ -889,6 +901,7 @@ impl Workbench {
             tabs: Vec::new(),
             active: 0,
             pending_close: None,
+            closed_tabs: Vec::new(),
             editor_notice: String::new(),
             tree_selected: None,
             fs_prompt: None,
@@ -1282,6 +1295,20 @@ impl Render for Workbench {
                 if let Some(i) = this.focused_tab(window, cx) {
                     this.close_tab(i, window, cx);
                 }
+            }))
+            .on_action(cx.listener(|this, _: &ReopenClosedTab, window, cx| {
+                this.reopen_closed_tab(window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &CloseOtherTabs, window, cx| {
+                if let Some(i) = this.focused_tab(window, cx) {
+                    this.close_tabs(files::CloseWhich::Others(i), cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &CloseSavedTabs, _w, cx| {
+                this.close_tabs(files::CloseWhich::Saved, cx)
+            }))
+            .on_action(cx.listener(|this, _: &CloseAllTabs, _w, cx| {
+                this.close_tabs(files::CloseWhich::All, cx)
             }))
             .on_action(
                 cx.listener(|this, _: &TogglePalette, window, cx| this.toggle_palette(window, cx)),

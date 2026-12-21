@@ -62,7 +62,7 @@ impl Workbench {
         let Some(tab) = self.tabs.get(self.active) else {
             return;
         };
-        if !tab.path.starts_with(&root) || self.remote.is_some() {
+        if !tab.path.starts_with(&root) || self.remote.is_some() || tab.image.is_some() {
             return;
         }
         let git_state = self.git.as_ref().and_then(|g| {

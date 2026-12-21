@@ -630,7 +630,14 @@ impl Workbench {
             }
             this.update_in(cx, |this, window, cx| {
                 for (p, text) in read {
-                    this.add_tab(p, text, None, false, window, cx);
+                    this.add_tab(
+                        p,
+                        super::files::Opened::Text(text, crate::encoding::Encoding::Utf8),
+                        None,
+                        false,
+                        window,
+                        cx,
+                    );
                 }
                 let mut places = 0;
                 let mut changed = 0;

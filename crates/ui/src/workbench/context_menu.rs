@@ -1,5 +1,6 @@
 //! The explorer's right-click menu (modelled on VS Code's) and the operations behind it:
-//! cut/copy/paste/duplicate, copy path, reveal, open in terminal, find in folder.
+//! cut/copy/paste/duplicate, copy path, reveal, open in terminal, find in folder. Also the
+//! editor tabs' menu (close others, to the right, saved, all).
 use super::files::file_name;
 use super::{FsKind, SidebarMode, Workbench};
 use crate::workspace;
@@ -193,7 +194,85 @@ pub(crate) fn build_menu(
     menu
 }
 
+/// What the tab menu needs to know about the tab it was opened on.
+#[derive(Clone)]
+pub(crate) struct TabTarget {
+    pub path: PathBuf,
+    pub remote: bool,
+    /// There are other tabs, and some of them are to its right.
+    pub others: bool,
+    pub right: bool,
+}
+
+/// The right-click menu of an editor tab. The tab is found again by its path when an item
+/// is clicked, as the tabs may have moved since the menu opened.
+pub(crate) fn build_tab_menu(
+    menu: PopupMenu,
+    t: &TabTarget,
+    me: &WeakEntity<Workbench>,
+) -> PopupMenu {
+    use super::files::CloseWhich;
+    let item = |label: &str, enabled: bool, action: Action| -> PopupMenuItem {
+        let (me, path) = (me.clone(), t.path.clone());
+        PopupMenuItem::new(label.to_string())
+            .disabled(!enabled)
+            .on_click(move |_, window, cx| {
+                me.update(cx, |this, cx| action(this, &path, window, cx))
+                    .ok();
+            })
+    };
+    let mut menu = menu
+        .item(item("Close", true, |w, p, win, cx| {
+            if let Some(i) = w.tab_index(p) {
+                w.close_tab(i, win, cx)
+            }
+        }))
+        .item(item("Close Others", t.others, |w, p, _, cx| {
+            if let Some(i) = w.tab_index(p) {
+                w.close_tabs(CloseWhich::Others(i), cx)
+            }
+        }))
+        .item(item("Close to the Right", t.right, |w, p, _, cx| {
+            if let Some(i) = w.tab_index(p) {
+                w.close_tabs(CloseWhich::Right(i), cx)
+            }
+        }))
+        .item(item("Close Saved", true, |w, _, _, cx| {
+            w.close_tabs(CloseWhich::Saved, cx)
+        }))
+        .item(item("Close All", true, |w, _, _, cx| {
+            w.close_tabs(CloseWhich::All, cx)
+        }))
+        .separator()
+        .item(item("Copy Path", true, |w, p, _, cx| {
+            w.copy_path(p, false, cx)
+        }))
+        .item(item("Copy Relative Path", true, |w, p, _, cx| {
+            w.copy_path(p, true, cx)
+        }));
+    if !t.remote {
+        menu = menu.item(item("Reveal in File Manager", true, |_, p, _, cx| {
+            cx.reveal_path(p)
+        }));
+    }
+    menu
+}
+
 impl Workbench {
+    fn tab_index(&self, path: &Path) -> Option<usize> {
+        self.tabs.iter().position(|t| t.path == path)
+    }
+
+    /// The snapshot a tab's menu is built from.
+    pub(crate) fn tab_target(&self, i: usize) -> Option<TabTarget> {
+        Some(TabTarget {
+            path: self.tabs.get(i)?.path.clone(),
+            remote: self.remote.is_some(),
+            others: self.tabs.len() > 1,
+            right: i + 1 < self.tabs.len(),
+        })
+    }
+
     /// The snapshot a row's menu is built from.
     pub(crate) fn menu_target(&self, path: &Path, is_dir: bool) -> MenuTarget {
         MenuTarget {

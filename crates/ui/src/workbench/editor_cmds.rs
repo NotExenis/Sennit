@@ -101,6 +101,12 @@ impl Workbench {
             .or_else(|| (self.active < self.tabs.len()).then_some(self.active))
     }
 
+    /// `focused_tab`, unless that is an image tab (which has no text to edit).
+    pub(crate) fn focused_text_tab(&self, window: &Window, cx: &App) -> Option<usize> {
+        self.focused_tab(window, cx)
+            .filter(|&i| self.tabs[i].image.is_none())
+    }
+
     /// Runs `op` on the focused editor's text and selections, then applies the edit as one
     /// undo step.
     fn edit_focused(
@@ -109,7 +115,7 @@ impl Workbench {
         cx: &mut Context<Self>,
         op: impl FnOnce(&str, &[Sel], &str) -> Option<Edit>,
     ) {
-        let Some(i) = self.focused_tab(window, cx) else {
+        let Some(i) = self.focused_text_tab(window, cx) else {
             return;
         };
         let lang = super::super::workspace::language_name(&self.tabs[i].path);
@@ -137,7 +143,7 @@ impl Workbench {
         cx: &mut Context<Self>,
         op: impl FnOnce(&str, &[Sel]) -> Option<Vec<Sel>>,
     ) {
-        let Some(i) = self.focused_tab(window, cx) else {
+        let Some(i) = self.focused_text_tab(window, cx) else {
             return;
         };
         let editor = self.tabs[i].editor.clone();
@@ -157,7 +163,7 @@ impl Workbench {
     }
 
     pub(crate) fn open_go_to_line(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.tabs.get(self.active).is_none() {
+        if self.tabs.get(self.active).is_none_or(|t| t.image.is_some()) {
             return;
         }
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("Line, or line:column"));
@@ -280,7 +286,7 @@ pub(crate) fn register(root: Stateful<Div>, cx: &mut Context<Workbench>) -> Stat
     .on_action(cx.listener(|this, _: &GoToLine, window, cx| this.open_go_to_line(window, cx)))
     .on_action(cx.listener(|this, _: &SplitEditor, window, cx| this.toggle_split(window, cx)))
     .on_action(cx.listener(|this, _: &FormatDocument, window, cx| {
-        if let Some(i) = this.focused_tab(window, cx) {
+        if let Some(i) = this.focused_text_tab(window, cx) {
             this.format_tab(i, false, window, cx);
         }
     }))

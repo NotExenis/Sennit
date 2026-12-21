@@ -5,7 +5,6 @@ use super::files::file_name;
 use super::Workbench;
 use crate::widgets::icon_button;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::input::Editor;
 use gpui_kit::component::text::TextView;
 use gpui_kit::component::Size;
 use gpui_kit::component::*;
@@ -64,8 +63,10 @@ impl Workbench {
         let right = self.active.min(self.tabs.len() - 1);
         self.side_pane = Some(SidePane::Tab(self.tabs[right].path.clone()));
         self.active = if right > 0 { right - 1 } else { 1 };
-        let editor = self.tabs[right].editor.clone();
-        editor.update(cx, |s, cx| s.focus(window, cx));
+        if self.tabs[right].image.is_none() {
+            let editor = self.tabs[right].editor.clone();
+            editor.update(cx, |s, cx| s.focus(window, cx));
+        }
         cx.notify();
     }
 
@@ -95,6 +96,9 @@ impl Workbench {
     /// opening on the left.
     pub(crate) fn click_tab(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
         if self.side_tab() == Some(i) {
+            if self.tabs[i].image.is_some() {
+                return;
+            }
             let editor = self.tabs[i].editor.clone();
             editor.update(cx, |s, cx| s.focus(window, cx));
             return;
@@ -112,14 +116,7 @@ impl Workbench {
         let (path, body): (PathBuf, AnyElement) = match self.side_pane.clone()? {
             SidePane::Tab(p) => {
                 let tab = self.tabs.iter().find(|t| t.path == p)?;
-                (
-                    p,
-                    Editor::new(&tab.editor)
-                        .h(relative(1.))
-                        .bordered(false)
-                        .text_size(code_size)
-                        .into_any_element(),
-                )
+                (p, super::editor_view::tab_body(tab, code_size, cx))
             }
             SidePane::Preview(p) => {
                 let tab = self.tabs.iter().find(|t| t.path == p)?;

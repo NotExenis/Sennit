@@ -57,7 +57,7 @@ Dependency direction: `ui -> lsp`, `ui -> extensions`, `ui -> agents`, `ui -> st
 `wasmi` (WebAssembly interpreter: small, no JIT, fuel metering, validates modules; chosen over wasmtime for binary size and attack surface), `toml` (manifest), `sha2` (integrity hashes), `lsp-types` and `anyhow` for the UI (already in the tree through gpui-component; needed to implement its `CompletionProvider`), `serde_json` in ui (theme namespacing), `wat` as a dev-dependency (WebAssembly test modules in text form).
 
 ## Dependencies added for editor features (justification)
-`lsp-types` and `serde` in `lsp` (already in the tree through gpui-component; the LSP message types), `image` in ui (pasted images: decode, scale, re-encode; already in the tree through gpui with the same features), `base64` in agents (images sent inline to the Claude CLI; already in the tree through `remote`).
+`lsp-types` and `serde` in `lsp` (already in the tree through gpui-component; the LSP message types), `image` in ui (pasted images: decode, scale, re-encode; image tabs read the size from the header; already in the tree through gpui, whose features include ours), `base64` in agents (images sent inline to the Claude CLI; already in the tree through `remote`).
 
 ## Code style
 

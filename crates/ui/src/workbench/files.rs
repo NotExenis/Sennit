@@ -1,6 +1,8 @@
 //! Workspace, file tree, tabs and saving.
+use super::image_tab::{self, ImageFile};
 use super::{EditorConfig, Screen, SidebarMode, Tab, Workbench};
 use crate::bridge;
+use crate::encoding::Encoding;
 use crate::workspace::{self, Entry};
 use gpui_kit::component::input::{EditorState, InputEvent, Position, TabSize};
 use gpui_kit::*;
@@ -55,6 +57,62 @@ pub(super) async fn read_text(
     }
 }
 
+/// A file read for a tab.
+pub(crate) enum Opened {
+    Text(String, Encoding),
+    Image(ImageFile),
+}
+
+/// Reads a file for a tab, locally or from the connected server: images by their
+/// extension, anything else as text in whichever encoding it is stored in.
+pub(super) async fn load_for_tab(
+    remote: Option<std::sync::Arc<remote::Session>>,
+    path: &Path,
+) -> Result<(Opened, Option<remote::FileStamp>), String> {
+    let (bytes, stamp) = match remote {
+        Some(r) => {
+            let (bytes, stamp) = r
+                .read_file(&path.to_string_lossy(), workspace::max_file_bytes())
+                .await
+                .map_err(|e| e.to_string())?;
+            (bytes, Some(stamp))
+        }
+        None => (workspace::load_bytes(path).await?, None),
+    };
+    if image_tab::is_image(path) {
+        return image_tab::decode(bytes).map(|f| (Opened::Image(f), stamp));
+    }
+    let (text, enc) = crate::encoding::decode(&bytes)?;
+    Ok((Opened::Text(text, enc), stamp))
+}
+
+/// Which tabs a "close several" command closes.
+#[derive(Clone, Copy)]
+pub(crate) enum CloseWhich {
+    /// All but this one.
+    Others(usize),
+    /// Those after this one.
+    Right(usize),
+    /// Those without unsaved edits.
+    Saved,
+    All,
+}
+
+/// The tabs (indices) `which` closes, and those it keeps open for their unsaved edits.
+pub(crate) fn tabs_to_close(which: CloseWhich, dirty: &[bool]) -> (Vec<usize>, Vec<usize>) {
+    let (kept, close) = (0..dirty.len())
+        .filter(|&i| match which {
+            CloseWhich::Others(k) => i != k,
+            CloseWhich::Right(k) => i > k,
+            CloseWhich::Saved | CloseWhich::All => true,
+        })
+        .partition(|&i| dirty[i]);
+    (close, kept)
+}
+
+/// Most closed tabs remembered for reopening.
+const CLOSED_TABS_MAX: usize = 30;
+
 impl Workbench {
     pub(crate) fn pick_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(session) = self.remote.clone() {
@@ -98,6 +156,7 @@ impl Workbench {
                 return;
             }
             self.tabs.clear();
+            self.closed_tabs.clear();
             self.active = 0;
             self.remote = None;
             self.mount = None;
@@ -158,6 +217,7 @@ impl Workbench {
                 return;
             }
             self.tabs.clear();
+            self.closed_tabs.clear();
             self.active = 0;
             self.pending_close = None;
         }
@@ -200,6 +260,7 @@ impl Workbench {
         self.remote_lost = false;
         let _ = self.db.set_setting("last_remote", "");
         self.tabs.clear();
+        self.closed_tabs.clear();
         self.active = 0;
         self.pending_close = None;
         self.overwrite_ok = None;
@@ -452,11 +513,11 @@ impl Workbench {
         let remote = self.remote.clone();
         cx.spawn_in(window, async move |this, cx| {
             let p = path.clone();
-            let res = bridge::run(async move { read_text(remote, &p).await })
+            let res = bridge::run(async move { load_for_tab(remote, &p).await })
                 .await
                 .and_then(|r| r);
             this.update_in(cx, |this, window, cx| match res {
-                Ok((text, stamp)) => this.add_tab(path, text, stamp, false, window, cx),
+                Ok((file, stamp)) => this.add_tab(path, file, stamp, false, window, cx),
                 Err(e) => {
                     this.flag_if_lost(&e);
                     this.editor_notice = format!("{}: {e}", file_name(&path));
@@ -484,15 +545,15 @@ impl Workbench {
         let remote = self.remote.clone();
         let p = path.clone();
         cx.spawn_in(window, async move |this, cx| {
-            let res = bridge::run(async move { read_text(remote, &p).await })
+            let res = bridge::run(async move { load_for_tab(remote, &p).await })
                 .await
                 .and_then(|r| r);
             this.update_in(cx, |this, window, cx| match res {
-                Ok((text, stamp)) => {
+                Ok((file, stamp)) => {
                     let current = this.tabs.get(this.active).map(|t| t.path.clone());
                     // Not the pending jump of another open: that one belongs to its own tab.
                     let jump = this.pending_jump.take();
-                    this.add_tab(path.clone(), text, stamp, false, window, cx);
+                    this.add_tab(path.clone(), file, stamp, false, window, cx);
                     this.pending_jump = jump;
                     if let Some(i) =
                         current.and_then(|c| this.tabs.iter().position(|t| t.path == c))
@@ -633,7 +694,7 @@ impl Workbench {
         let remote = self.remote.clone();
         cx.spawn_in(window, async move |this, cx| {
             let p = path.clone();
-            let res = bridge::run(async move { read_text(remote, &p).await })
+            let res = bridge::run(async move { load_for_tab(remote, &p).await })
                 .await
                 .and_then(|r| r);
             if rapid {
@@ -646,7 +707,7 @@ impl Workbench {
                 }
                 this.preview_request = None;
                 match res {
-                    Ok((text, stamp)) => this.add_tab(path, text, stamp, true, window, cx),
+                    Ok((file, stamp)) => this.add_tab(path, file, stamp, true, window, cx),
                     Err(e) => {
                         this.flag_if_lost(&e);
                         this.editor_notice = format!("{}: {e}", file_name(&path));
@@ -662,7 +723,7 @@ impl Workbench {
     pub(super) fn add_tab(
         &mut self,
         path: PathBuf,
-        text: String,
+        file: Opened,
         stamp: Option<remote::FileStamp>,
         preview: bool,
         window: &mut Window,
@@ -677,7 +738,17 @@ impl Workbench {
             return;
         }
         let _t = crate::perf::timer("add_tab", 1);
-        let lang = workspace::language_name(&path);
+        // An image tab gets an empty editor too, so code that walks the tabs needs no
+        // special case; it is never shown, edited or saved.
+        let (text, encoding, image) = match file {
+            Opened::Text(text, enc) => (text, enc, None),
+            Opened::Image(f) => (String::new(), Encoding::Utf8, Some(f)),
+        };
+        let lang = if image.is_some() {
+            "text"
+        } else {
+            workspace::language_name(&path)
+        };
         let editor = cx.new(|cx| EditorState::new(window, cx).language(lang).searchable(true));
         // Configure the empty editor first: changing wrapping or folding after the text is in
         // makes the editor lay the whole document out again.
@@ -686,7 +757,7 @@ impl Workbench {
         let _p = crate::perf::timer("  configure_editor", 1);
         self.configure_editor(&editor, None, &config, window, cx);
         drop(_p);
-        if self.settings.bool("soft_wrap") && !config.wrap {
+        if self.settings.bool("soft_wrap") && !config.wrap && image.is_none() {
             self.info_notice = format!(
                 "“{}” has {lines} lines, so word wrap is off for it to keep it fast.",
                 file_name(&path)
@@ -695,9 +766,10 @@ impl Workbench {
         let _p = crate::perf::timer("  set_value", 1);
         editor.update(cx, |s, cx| s.set_value(text, window, cx));
         drop(_p);
-        let _p = crate::perf::timer("  install_completions", 1);
-        self.install_completions(&editor, &path, cx);
-        drop(_p);
+        if image.is_none() {
+            let _p = crate::perf::timer("  install_completions", 1);
+            self.install_completions(&editor, &path, cx);
+        }
         let marks = super::gutter::SharedMarks::default();
         editor.update(cx, |s, cx| {
             s.create_line_decorations_collection(
@@ -763,6 +835,8 @@ impl Workbench {
             marks,
             gutter_key: None,
             find_query: String::new(),
+            encoding,
+            image,
             _sub: sub,
             _find: cx.observe(&editor_for_find, |this, editor, cx| {
                 this.find_as_you_type(&editor, cx)
@@ -795,7 +869,7 @@ impl Workbench {
     }
 
     fn jump_to(&mut self, tab: usize, line: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(t) = self.tabs.get(tab) {
+        if let Some(t) = self.tabs.get(tab).filter(|t| t.image.is_none()) {
             let editor = t.editor.clone();
             editor.update(cx, |s, cx| {
                 s.set_cursor_position(Position::new(line as u32, 0), window, cx)
@@ -825,10 +899,123 @@ impl Workbench {
         }
         self.pending_close = None;
         self.editor_notice.clear();
+        self.remember_closed(i, cx);
+        self.forget_tab(i, cx);
+    }
+
+    /// Removes a tab without asking and without offering it for reopening (its file is
+    /// gone, or it was already remembered).
+    pub(crate) fn forget_tab(&mut self, i: usize, cx: &mut Context<Self>) {
+        if i >= self.tabs.len() {
+            return;
+        }
         let (p, id) = (self.tabs[i].path.clone(), self.tabs[i].editor.entity_id());
         self.lsp_closed(&p, id);
         self.tabs.remove(i);
         self.active = active_after_removing(self.active, &[i], self.tabs.len());
+        cx.notify();
+    }
+
+    /// Notes a tab the user closes, for Ctrl+Shift+T.
+    fn remember_closed(&mut self, i: usize, cx: &App) {
+        let Some(t) = self.tabs.get(i) else { return };
+        let line = t.editor.read(cx).cursor_position().line as usize;
+        let path = t.path.clone();
+        self.closed_tabs.retain(|(p, _)| p != &path);
+        self.closed_tabs.push((path, line));
+        let extra = self.closed_tabs.len().saturating_sub(CLOSED_TABS_MAX);
+        self.closed_tabs.drain(..extra);
+    }
+
+    /// Ctrl+Shift+T: opens the most recently closed tab again, at the line it was on.
+    pub(crate) fn reopen_closed_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        while let Some((path, line)) = self.closed_tabs.pop() {
+            // Opened again some other way since: try the one closed before it.
+            if self.tabs.iter().any(|t| t.path == path) {
+                continue;
+            }
+            self.open_file_at(path, Some(line), window, cx);
+            return;
+        }
+        self.info_notice = "There are no closed tabs to reopen.".into();
+        cx.notify();
+    }
+
+    /// Closes several tabs at once (tab menu). Tabs with unsaved edits are kept open.
+    pub(crate) fn close_tabs(&mut self, which: CloseWhich, cx: &mut Context<Self>) {
+        let dirty: Vec<bool> = self.tabs.iter().map(|t| t.dirty).collect();
+        let (close, dirty) = tabs_to_close(which, &dirty);
+        // The tab the menu was opened on becomes the active one, as in VS Code.
+        let focus = match which {
+            CloseWhich::Others(k) | CloseWhich::Right(k) => self.tabs.get(k),
+            _ => self.tabs.get(self.active),
+        }
+        .map(|t| t.path.clone());
+        for &i in &close {
+            self.remember_closed(i, cx);
+        }
+        for &i in close.iter().rev() {
+            self.forget_tab(i, cx);
+        }
+        if let Some(i) = focus.and_then(|p| self.tabs.iter().position(|t| t.path == p)) {
+            self.active = i;
+        }
+        self.pending_close = None;
+        if !dirty.is_empty() && !matches!(which, CloseWhich::Saved) {
+            self.info_notice = match dirty.len() {
+                1 => "Kept 1 tab open because it has unsaved changes.".into(),
+                n => format!("Kept {n} tabs open because they have unsaved changes."),
+            };
+        }
+        cx.notify();
+    }
+
+    /// Saves this tab as UTF-8 from now on (status bar, for files stored in another
+    /// encoding). Takes effect at the next save.
+    pub(crate) fn convert_to_utf8(&mut self, i: usize, cx: &mut Context<Self>) {
+        let Some(t) = self.tabs.get_mut(i) else {
+            return;
+        };
+        if t.encoding == Encoding::Utf8 || t.image.is_some() {
+            return;
+        }
+        let was = t.encoding.label();
+        t.encoding = Encoding::Utf8;
+        t.dirty = true;
+        self.info_notice = format!(
+            "“{}” will be saved as UTF-8 instead of {was}. Save to write it.",
+            file_name(&t.path)
+        );
+        cx.notify();
+    }
+
+    /// Puts a file read again from disk into its (clean) tab.
+    pub(crate) fn reload_tab(
+        &mut self,
+        i: usize,
+        file: Opened,
+        stamp: Option<remote::FileStamp>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(t) = self.tabs.get_mut(i) else {
+            return;
+        };
+        match file {
+            Opened::Image(f) => t.image = Some(f),
+            Opened::Text(text, enc) => {
+                t.encoding = enc;
+                let ed = t.editor.clone();
+                if ed.read(cx).value().as_ref() != text.as_str() {
+                    ed.update(cx, |s, cx| s.set_value(text, window, cx));
+                }
+            }
+        }
+        let t = &mut self.tabs[i];
+        t.dirty = false;
+        if stamp.is_some() {
+            t.stamp = stamp;
+        }
         cx.notify();
     }
 
@@ -980,7 +1167,7 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(tab) = self.tabs.get(index) else {
+        let Some(tab) = self.tabs.get(index).filter(|t| t.image.is_none()) else {
             return;
         };
         if tab.saving {
@@ -992,6 +1179,7 @@ impl Workbench {
             return;
         }
         let (path, editor, saved_gen) = (tab.path.clone(), tab.editor.clone(), tab.edit_gen);
+        let encoding = tab.encoding;
         let original = editor.read(cx).value().to_string();
         let text = if auto {
             original.clone()
@@ -1001,6 +1189,19 @@ impl Workbench {
                 self.settings.bool("trim_trailing_whitespace"),
                 self.settings.bool("final_newline"),
             )
+        };
+        let bytes = match crate::encoding::encode(&text, encoding) {
+            Ok(b) => b,
+            Err(c) => {
+                self.editor_notice = format!(
+                    "Could not save “{}”: {} can't store the character “{c}”. Click “{}” in the status bar to save the file as UTF-8 instead.",
+                    file_name(&path),
+                    encoding.label(),
+                    encoding.label()
+                );
+                cx.notify();
+                return;
+            }
         };
         self.tabs[index].saving = true;
         if text != original {
@@ -1024,11 +1225,11 @@ impl Workbench {
             let res = bridge::run(async move {
                 match remote {
                     Some(r) => r
-                        .write_file(&p.to_string_lossy(), text.as_bytes(), stamp.as_ref())
+                        .write_file(&p.to_string_lossy(), &bytes, stamp.as_ref())
                         .await
                         .map(Some)
                         .map_err(|e| (e == remote::RemoteError::Conflict, e.to_string())),
-                    None => workspace::save_file(&p, &text)
+                    None => workspace::save_bytes(&p, &bytes)
                         .await
                         .map(|_| None)
                         .map_err(|e| (false, e.to_string())),
@@ -1104,7 +1305,7 @@ impl Workbench {
                 let remote = self.remote.clone();
                 cx.spawn_in(window, async move |this, cx| {
                     let q = p.clone();
-                    let res = bridge::run(async move { read_text(remote, &q).await })
+                    let res = bridge::run(async move { load_for_tab(remote, &q).await })
                         .await
                         .and_then(|r| r);
                     this.update_in(cx, |this, window, cx| {
@@ -1112,16 +1313,10 @@ impl Workbench {
                             return;
                         };
                         match res {
-                            Ok((text, stamp)) => {
-                                let ed = this.tabs[i].editor.clone();
-                                ed.update(cx, |s, cx| s.set_value(text, window, cx));
-                                this.tabs[i].dirty = false;
-                                this.tabs[i].stamp = stamp;
-                            }
+                            Ok((file, stamp)) => this.reload_tab(i, file, stamp, window, cx),
                             Err(_) => {
                                 // The file no longer exists (e.g. a created file was reverted).
-                                this.tabs[i].dirty = false;
-                                this.close_tab(i, window, cx);
+                                this.forget_tab(i, cx);
                             }
                         }
                         cx.notify();
@@ -1191,6 +1386,32 @@ mod tests {
         assert_eq!(size_limits(WRAP_MAX_LINES + 1), (false, true));
         assert_eq!(size_limits(HUGE_FILE_LINES), (false, true));
         assert_eq!(size_limits(HUGE_FILE_LINES + 1), (false, false));
+    }
+
+    #[core::prelude::v1::test]
+    fn closing_several_tabs_spares_unsaved_ones() {
+        // Tabs 1 and 3 have unsaved edits.
+        let dirty = [false, true, false, true, false];
+        assert_eq!(
+            tabs_to_close(CloseWhich::Others(2), &dirty),
+            (vec![0, 4], vec![1, 3])
+        );
+        assert_eq!(
+            tabs_to_close(CloseWhich::Right(1), &dirty),
+            (vec![2, 4], vec![3])
+        );
+        assert_eq!(
+            tabs_to_close(CloseWhich::Saved, &dirty),
+            (vec![0, 2, 4], vec![1, 3])
+        );
+        assert_eq!(
+            tabs_to_close(CloseWhich::All, &dirty),
+            (vec![0, 2, 4], vec![1, 3])
+        );
+        assert_eq!(
+            tabs_to_close(CloseWhich::Right(4), &dirty),
+            (vec![], vec![])
+        );
     }
 
     #[core::prelude::v1::test]

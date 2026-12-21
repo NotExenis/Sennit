@@ -104,6 +104,38 @@ pub static COMMANDS: &[Command] = &[
         wb::CloseTab
     ),
     cmd!(
+        "reopen_closed_tab",
+        "Reopen closed tab",
+        "Files",
+        "secondary-shift-t",
+        false,
+        wb::ReopenClosedTab
+    ),
+    cmd!(
+        "close_other_tabs",
+        "Close other tabs",
+        "Files",
+        "",
+        false,
+        wb::CloseOtherTabs
+    ),
+    cmd!(
+        "close_saved_tabs",
+        "Close saved tabs",
+        "Files",
+        "",
+        false,
+        wb::CloseSavedTabs
+    ),
+    cmd!(
+        "close_all_tabs",
+        "Close all tabs",
+        "Files",
+        "",
+        false,
+        wb::CloseAllTabs
+    ),
+    cmd!(
         "open_folder",
         "Open folder",
         "Files",

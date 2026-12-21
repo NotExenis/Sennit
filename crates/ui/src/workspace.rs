@@ -194,20 +194,30 @@ pub fn prepare_for_save(text: &str, trim_trailing: bool, final_newline: bool) ->
 
 /// Reads a text file, refusing huge or non-UTF-8 files.
 pub async fn load_file(path: &Path) -> Result<String, String> {
+    let bytes = load_bytes(path).await?;
+    String::from_utf8(bytes).map_err(|_| "Not a UTF-8 text file.".to_string())
+}
+
+/// Reads a file for a tab, refusing ones over the size limit.
+pub async fn load_bytes(path: &Path) -> Result<Vec<u8>, String> {
     let meta = tokio::fs::metadata(path).await.map_err(|e| e.to_string())?;
     if meta.len() > max_file_bytes() {
         return Err(format!(
-            "File is too large to edit ({} MB limit).",
+            "File is too large to open ({} MB limit).",
             max_file_bytes() / 1024 / 1024
         ));
     }
-    let bytes = tokio::fs::read(path).await.map_err(|e| e.to_string())?;
-    String::from_utf8(bytes).map_err(|_| "Not a UTF-8 text file.".to_string())
+    tokio::fs::read(path).await.map_err(|e| e.to_string())
 }
 
 /// Writes atomically: temp file in the same folder, then rename over the target.
 /// Symlinks are resolved first so the link itself is not replaced.
 pub async fn save_file(path: &Path, text: &str) -> io::Result<()> {
+    save_bytes(path, text.as_bytes()).await
+}
+
+/// `save_file` for contents that are already encoded.
+pub async fn save_bytes(path: &Path, text: &[u8]) -> io::Result<()> {
     let target = match tokio::fs::canonicalize(path).await {
         Ok(p) => p,
         Err(_) => path.to_path_buf(),

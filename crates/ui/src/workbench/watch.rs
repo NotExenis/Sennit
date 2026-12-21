@@ -160,9 +160,9 @@ impl Workbench {
             if !gone {
                 return; // back again: the next poll reloads it if it changed
             }
-            this.update_in(cx, |this, window, cx| {
+            this.update(cx, |this, cx| {
                 if let Some(i) = this.tabs.iter().position(|t| t.path == path && !t.dirty) {
-                    this.close_tab(i, window, cx);
+                    this.forget_tab(i, cx);
                 }
             })
             .ok();
@@ -175,7 +175,7 @@ impl Workbench {
     fn reload_if_different(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         cx.spawn_in(window, async move |this, cx| {
             let p = path.clone();
-            let res = bridge::run(async move { crate::workspace::load_file(&p).await })
+            let res = bridge::run(async move { super::files::load_for_tab(None, &p).await })
                 .await
                 .and_then(|r| r);
             this.update_in(cx, |this, window, cx| {
@@ -185,12 +185,8 @@ impl Workbench {
                 if this.tabs[i].dirty {
                     return;
                 }
-                if let Ok(text) = res {
-                    let ed = this.tabs[i].editor.clone();
-                    if ed.read(cx).value().as_ref() != text.as_str() {
-                        ed.update(cx, |s, cx| s.set_value(text, window, cx));
-                        this.tabs[i].dirty = false;
-                    }
+                if let Ok((file, stamp)) = res {
+                    this.reload_tab(i, file, stamp, window, cx);
                 }
                 cx.notify();
             })

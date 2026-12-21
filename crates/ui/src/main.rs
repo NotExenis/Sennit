@@ -4,6 +4,7 @@
 )]
 mod brand;
 mod bridge;
+mod encoding;
 mod export;
 mod ext_completions;
 mod format;
