@@ -204,6 +204,14 @@ impl Db {
                 [],
             )?;
         }
+        let has_options = self
+            .conn
+            .prepare("SELECT 1 FROM pragma_table_info('chats') WHERE name = 'options'")?
+            .exists([])?;
+        if !has_options {
+            self.conn
+                .execute("ALTER TABLE chats ADD COLUMN options TEXT", [])?;
+        }
         let has_use = self
             .conn
             .prepare("SELECT 1 FROM pragma_table_info('chat_sessions') WHERE name = 'used_at'")?
@@ -354,6 +362,62 @@ impl Db {
         let mut rows = stmt.query(params![chat_id])?;
         Ok(match rows.next()? {
             Some(r) => r.get(0)?,
+            None => None,
+        })
+    }
+
+    /// What chats were started with (opaque text), for the chats that have something.
+    pub fn chat_options(&self) -> Result<Vec<(i64, String)>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id, options FROM chats WHERE options IS NOT NULL")?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
+    /// Does not count as activity in the chat.
+    pub fn set_chat_options(&self, chat_id: i64, options: Option<&str>) -> Result<()> {
+        self.conn.execute(
+            "UPDATE chats SET options = ?2 WHERE id = ?1",
+            params![chat_id, options],
+        )?;
+        Ok(())
+    }
+
+    /// The most recently active chat whose CLI session ran in the folder `cwd`.
+    pub fn latest_chat_in(&self, cwd: &str) -> Result<Option<i64>> {
+        self.first_id(
+            "SELECT c.id FROM chats c JOIN chat_sessions s ON s.chat_id = c.id
+             WHERE s.cwd = ?1 ORDER BY c.updated_at DESC, c.id DESC LIMIT 1",
+            cwd,
+        )
+    }
+
+    /// The chat with this CLI session id, else the latest one with this title, else the latest
+    /// one whose title contains it (all without regard to case).
+    pub fn find_chat(&self, what: &str) -> Result<Option<i64>> {
+        let what = what.trim();
+        if what.is_empty() {
+            return Ok(None);
+        }
+        let by_session = "SELECT chat_id FROM chat_sessions WHERE session_id = ?1";
+        let by_title = "SELECT id FROM chats WHERE lower(title) = lower(?1)
+             ORDER BY updated_at DESC, id DESC LIMIT 1";
+        let by_part = "SELECT id FROM chats WHERE instr(lower(title), lower(?1)) > 0
+             ORDER BY updated_at DESC, id DESC LIMIT 1";
+        for sql in [by_session, by_title, by_part] {
+            if let Some(id) = self.first_id(sql, what)? {
+                return Ok(Some(id));
+            }
+        }
+        Ok(None)
+    }
+
+    fn first_id(&self, sql: &str, value: &str) -> Result<Option<i64>> {
+        let mut stmt = self.conn.prepare(sql)?;
+        let mut rows = stmt.query(params![value])?;
+        Ok(match rows.next()? {
+            Some(r) => Some(r.get(0)?),
             None => None,
         })
     }
@@ -785,6 +849,29 @@ mod tests {
     }
 
     #[test]
+    fn finds_chats_by_folder_session_and_title() {
+        let db = Db::open_in_memory().unwrap();
+        let a = db.add_account("a", Provider::Claude, "/x/1").unwrap();
+        let one = db.create_chat("Fix the parser").unwrap();
+        let two = db.create_chat("Parser").unwrap();
+        db.set_session(one.id, a.id, "s1", "/w").unwrap();
+        db.set_session(two.id, a.id, "s2", "/other").unwrap();
+        assert_eq!(db.latest_chat_in("/w").unwrap(), Some(one.id));
+        assert_eq!(db.latest_chat_in("/none").unwrap(), None);
+        assert_eq!(db.find_chat("s1").unwrap(), Some(one.id));
+        assert_eq!(db.find_chat("parser").unwrap(), Some(two.id));
+        assert_eq!(db.find_chat("the PARS").unwrap(), Some(one.id));
+        assert_eq!(db.find_chat("100%").unwrap(), None);
+        assert_eq!(db.find_chat(" ").unwrap(), None);
+
+        assert!(db.chat_options().unwrap().is_empty());
+        db.set_chat_options(one.id, Some("x")).unwrap();
+        assert_eq!(db.chat_options().unwrap(), [(one.id, "x".to_string())]);
+        db.set_chat_options(one.id, None).unwrap();
+        assert!(db.chat_options().unwrap().is_empty());
+    }
+
+    #[test]
     fn session_use_is_recorded_and_forgotten() {
         let db = Db::open_in_memory().unwrap();
         let a = db.add_account("a", Provider::Claude, "/x/1").unwrap();
@@ -855,6 +942,7 @@ mod tests {
             Some("s")
         );
         assert_eq!(db.session_use(chat.id, a.id, "/w").unwrap(), None);
+        assert!(db.chat_options().unwrap().is_empty());
     }
 
     #[test]

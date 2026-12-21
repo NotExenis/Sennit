@@ -233,8 +233,7 @@ mod tests {
     use super::*;
 
     fn tempdir(tag: &str) -> PathBuf {
-        let d =
-            std::env::temp_dir().join(format!("claude-ide-test-rec-{tag}-{}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("sennit-test-rec-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         d
     }

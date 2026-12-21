@@ -8,6 +8,7 @@ mod exe;
 pub mod images;
 pub mod mcp;
 pub mod models;
+pub mod options;
 mod permissions;
 mod process;
 pub mod transcript;

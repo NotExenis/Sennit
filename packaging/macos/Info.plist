@@ -9,7 +9,7 @@
   <key>CFBundleIdentifier</key>
   <string>io.github.NotExenis.Sennit</string>
   <key>CFBundleExecutable</key>
-  <string>claude-ide</string>
+  <string>sennit</string>
   <key>CFBundleIconFile</key>
   <string>AppIcon</string>
   <key>CFBundlePackageType</key>

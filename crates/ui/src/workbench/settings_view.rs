@@ -167,6 +167,71 @@ impl Workbench {
         .detach();
     }
 
+    /// Offers to install `sennit` for terminals, where the installation does not do it.
+    fn terminal_command_card(
+        &self,
+        platform: &crate::update::Platform,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        use crate::terminal_command as command;
+        let target = command::target(platform)?;
+        let path = command::command_path()?;
+        let theme = cx.theme().clone();
+        let installed = command::is_installed(&path, &target);
+        let dir = path.parent()?;
+        let hint = match (installed, command::on_path(dir)) {
+            (false, _) => "Start Sennit from any folder with the command sennit. It takes the options of claude too: see sennit --help.".to_string(),
+            (true, true) => "Installed. Try sennit --help in a new terminal.".to_string(),
+            (true, false) => format!(
+                "Installed in {}, but your PATH does not include that folder yet. Add it in your shell's settings to use sennit.",
+                dir.display()
+            ),
+        };
+        let button = Button::new("terminal-command")
+            .small()
+            .label(if installed {
+                "Installed"
+            } else {
+                "Install the sennit command"
+            })
+            .disabled(installed)
+            .on_click(cx.listener(move |_, _, _w, cx| {
+                let (path, target) = (path.clone(), target.clone());
+                cx.spawn(async move |this, cx| {
+                    let done = cx
+                        .background_spawn(async move { command::install(&path, &target) })
+                        .await;
+                    this.update(cx, |this, cx| {
+                        this.settings_notice = match done {
+                            Ok(()) => String::new(),
+                            Err(e) => format!("Could not install the command: {e}"),
+                        };
+                        cx.notify();
+                    })
+                    .ok();
+                })
+                .detach();
+            }));
+        Some(
+            widgets::card(&theme)
+                .gap_2()
+                .child(
+                    div()
+                        .text_sm()
+                        .font_weight(FontWeight::MEDIUM)
+                        .child("Terminal command"),
+                )
+                .child(div().flex().child(button))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(hint),
+                )
+                .into_any_element(),
+        )
+    }
+
     /// Starts the new AppImage, or the verified installer, and closes this app. Unsaved edits
     /// block it (the usual close warning), so nothing is lost.
     pub(crate) fn finish_update(&mut self, cx: &mut Context<Self>) {
@@ -736,7 +801,8 @@ impl Workbench {
                                 .text_color(theme.muted_foreground)
                                 .child(format!("Data folder: {}", data.display())),
                         ),
-                );
+                )
+                .children(self.terminal_command_card(&platform, cx));
         }
         div()
             .id("settings-page")

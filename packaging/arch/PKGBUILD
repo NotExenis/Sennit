@@ -18,20 +18,19 @@ optdepends=('claude-code: Claude accounts'
 provides=('sennit')
 conflicts=('sennit')
 options=('!strip' '!debug')
-source=("https://github.com/NotExenis/Sennit/releases/download/v${pkgver}/claude-ide-${pkgver}-linux-x86_64.tar.gz")
+source=("https://github.com/NotExenis/Sennit/releases/download/v${pkgver}/sennit-${pkgver}-linux-x86_64.tar.gz")
 sha256sums=('1d3c2e449e336e29d7fbd00e879a8cf5c1e58cb07287961eaae140a62587b667')
 
 package() {
-  cd "claude-ide-${pkgver}"
-  install -Dm755 bin/claude-ide "${pkgdir}/usr/bin/claude-ide"
-  ln -s claude-ide "${pkgdir}/usr/bin/sennit"
-  install -Dm644 share/applications/claude-ide.desktop "${pkgdir}/usr/share/applications/claude-ide.desktop"
+  cd "sennit-${pkgver}"
+  install -Dm755 bin/sennit "${pkgdir}/usr/bin/sennit"
+  install -Dm644 share/applications/sennit.desktop "${pkgdir}/usr/share/applications/sennit.desktop"
   cp -r share/icons "${pkgdir}/usr/share/"
   install -Dm644 -t "${pkgdir}/usr/share/metainfo" share/metainfo/*.xml
-  install -Dm644 -t "${pkgdir}/usr/share/doc/sennit" share/doc/claude-ide/NOTICE
+  install -Dm644 -t "${pkgdir}/usr/share/doc/sennit" share/doc/sennit/NOTICE
   install -Dm644 -t "${pkgdir}/usr/share/licenses/sennit" \
-    share/doc/claude-ide/LICENSE-MIT share/doc/claude-ide/LICENSE-APACHE
-  [ -f share/doc/claude-ide/THIRD_PARTY_LICENSES.txt ] && \
-    install -Dm644 -t "${pkgdir}/usr/share/licenses/sennit" share/doc/claude-ide/THIRD_PARTY_LICENSES.txt
+    share/doc/sennit/LICENSE-MIT share/doc/sennit/LICENSE-APACHE
+  [ -f share/doc/sennit/THIRD_PARTY_LICENSES.txt ] && \
+    install -Dm644 -t "${pkgdir}/usr/share/licenses/sennit" share/doc/sennit/THIRD_PARTY_LICENSES.txt
   return 0
 }

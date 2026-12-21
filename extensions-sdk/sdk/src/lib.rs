@@ -1,4 +1,4 @@
-//! SDK for claude-ide extensions.
+//! SDK for Sennit extensions.
 //!
 //! An extension's code is a WebAssembly module. The app calls it for completions and
 //! commands, and it can call back into the app through the small set of functions below,
@@ -240,7 +240,7 @@ pub mod rt {
 /// Exports your handlers to the app. Give either or both:
 ///
 /// ```ignore
-/// claude_ide_ext_sdk::export_extension!(completions = complete, command = run);
+/// sennit_ext_sdk::export_extension!(completions = complete, command = run);
 ///
 /// fn complete(req: &CompletionRequest) -> Vec<CompletionItem> { vec![] }
 /// fn run(command_id: &str, arg: &str) -> Result<(), String> { Ok(()) }

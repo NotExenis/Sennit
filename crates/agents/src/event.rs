@@ -155,6 +155,8 @@ pub struct RunRequest {
     /// File with extra MCP servers for the CLI (see `mcp::write_claude_config`). Claude only;
     /// Cursor ignores it.
     pub mcp_config: Option<PathBuf>,
+    /// Claude options the chat was started with (see `options::parse`). Claude only.
+    pub extra_args: Vec<String>,
     /// Image files the model should see with this prompt (see `images::is_image`). Claude
     /// gets them inline, Codex as `--image` arguments; Cursor ignores them.
     pub images: Vec<PathBuf>,

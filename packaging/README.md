@@ -4,10 +4,10 @@
   `icon-*.png` are exports and `icon.ico` is the multi-size Windows icon.
   Regenerate: `rsvg-convert -w SIZE -h SIZE icon.svg -o icon-SIZE.png`, then
   `magick icon-16.png icon-32.png icon-48.png icon-64.png icon-128.png icon-256.png icon.ico`.
-- `linux/claude-ide.desktop` is the desktop entry. Install it with the binary:
-  `install -Dm755 target/release/ui ~/.local/bin/claude-ide`,
-  `install -Dm644 packaging/linux/claude-ide.desktop ~/.local/share/applications/`,
-  `install -Dm644 packaging/icons/icon-256.png ~/.local/share/icons/hicolor/256x256/apps/claude-ide.png`.
+- `linux/sennit.desktop` is the desktop entry. Install it with the binary:
+  `install -Dm755 target/release/ui ~/.local/bin/sennit`,
+  `install -Dm644 packaging/linux/sennit.desktop ~/.local/share/applications/`,
+  `install -Dm644 packaging/icons/icon-256.png ~/.local/share/icons/hicolor/256x256/apps/sennit.png`.
 - Windows: embed `icons/icon.ico` in the executable when building the installer
   (not wired into the build yet). The macOS `.icns` is made from the PNGs by `macos/build-app.sh`.
 
@@ -42,8 +42,8 @@ Publishing a draft release starts `distribute.yml`. It points `arch/PKGBUILD`, `
 (Scoop), `flatpak/io.github.NotExenis.Sennit.yml` and the AppStream metainfo at the release
 (`scripts/bump-packaging.py`, committed to `main` by the workflow), then updates the AUR, attaches a
 pacman package to the release and opens a winget pull request. Jobs whose secrets are missing are
-skipped with a warning. Release files used: `claude-ide-<v>-linux-x86_64.tar.gz` (Arch, Flatpak;
-`linux/build-tarball.sh`) and `claude-ide-<v>-windows-x64.zip` (Scoop). Both appear from the first
+skipped with a warning. Release files used: `sennit-<v>-linux-x86_64.tar.gz` (Arch, Flatpak;
+`linux/build-tarball.sh`) and `sennit-<v>-windows-x64.zip` (Scoop). Both appear from the first
 release built after this was added.
 
 ### One-time setup (by the maintainer)

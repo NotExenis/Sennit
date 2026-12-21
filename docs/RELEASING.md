@@ -25,16 +25,19 @@
 
 1. Create a dedicated signing key on a trusted machine (no passphrase, because CI has to use it):
    ```sh
-   ssh-keygen -t ed25519 -N "" -C "claude-ide release signing" -f ~/claude-ide-release-key
+   ssh-keygen -t ed25519 -N "" -C "sennit release signing" -f ~/sennit-release-key
    ```
-2. Put the **public** key in the repository: copy the single line from `~/claude-ide-release-key.pub` into
+2. Put the **public** key in the repository: copy the single line from `~/sennit-release-key.pub` into
    `packaging/release-signing.pub` (replace the placeholder) and commit it. It is compiled into the app.
 3. Add the **private** key as a GitHub Actions secret named `RELEASE_SIGNING_KEY` (Settings -> Secrets and
-   variables -> Actions): paste the whole contents of `~/claude-ide-release-key`. Keep an offline backup, then
+   variables -> Actions): paste the whole contents of `~/sennit-release-key`. Keep an offline backup, then
    delete the file from your home folder. Never commit it.
 4. Fill in `packaging/appimage/appimagetool.sha256` (see `packaging/README.md`).
 
 ## Cutting a release
+
+The namespace keeps the app's old name (`claude-ide-release`), and `release.yml` attaches copies of the
+AppImage, installer and dmg as `claude-ide-…`: versions up to 0.1.12 look for those.
 
 1. Bump `version` in `Cargo.toml`, commit, and tag it: `git tag v0.2.0 && git push origin v0.2.0`.
 2. CI builds the AppImage, the Windows installer + zip and the macOS dmg, writes and signs `SHA256SUMS`, attests build

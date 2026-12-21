@@ -18,7 +18,7 @@ fn home() -> PathBuf {
 async fn replies_and_resumes() {
     let home = home();
     assert!(codex::is_logged_in(&home).await.unwrap(), "not signed in");
-    let work = std::env::temp_dir().join("claude-ide-codex-live");
+    let work = std::env::temp_dir().join("sennit-codex-live");
     std::fs::create_dir_all(&work).unwrap();
     let req = |prompt: &str, resume: Option<String>| RunRequest {
         config_dir: home.clone(),
@@ -33,6 +33,7 @@ async fn replies_and_resumes() {
         allow_shell: false,
         instructions: String::new(),
         mcp_config: None,
+        extra_args: Vec::new(),
         images: Vec::new(),
     };
 

@@ -6,7 +6,7 @@ use agents::{AgentBackend, AgentEvent, RunRequest};
 #[tokio::test]
 #[ignore = "needs a signed-in cursor-agent and makes a real request"]
 async fn streams_a_reply_and_resumes() {
-    let dir = std::env::temp_dir().join("claude-ide-cursor-live");
+    let dir = std::env::temp_dir().join("sennit-cursor-live");
     std::fs::create_dir_all(&dir).unwrap();
     let req = |prompt: &str, resume: Option<String>| RunRequest {
         config_dir: dir.join("cfg"),
@@ -21,6 +21,7 @@ async fn streams_a_reply_and_resumes() {
         allow_shell: false,
         instructions: String::new(),
         mcp_config: None,
+        extra_args: Vec::new(),
         images: Vec::new(),
     };
 

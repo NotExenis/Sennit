@@ -1,11 +1,13 @@
-//! Files and folders the app is started with (`claude-ide src/main.rs:12`, "Open with" in a
-//! file manager), and handing them to an app that is already running.
+//! What the app is started with: files and folders (`sennit src/main.rs:12`, "Open with" in a
+//! file manager), Claude's options and a first message (`sennit --model opus "fix the tests"`),
+//! and handing files to an app that is already running.
 //!
 //! The first app to start holds a file lock. A later start with only files leaves them as a
 //! request file in `<data>/open-requests/`; the running app picks it up and the new process
-//! ends. If nothing picks it up in time the new process opens the files itself. A folder
-//! always gets its own window. No sockets, so it works the same on every system. UI-free.
+//! ends. If nothing picks it up in time the new process opens the files itself. A folder or a
+//! chat always gets its own window. No sockets, so it works the same on every system. UI-free.
 
+use agents::options::{self, ChatOptions, Resume};
 use serde_json::{json, Value};
 use std::fs::File;
 use std::path::{Path, PathBuf};
@@ -25,33 +27,78 @@ pub struct OpenFile {
     pub line: Option<usize>,
 }
 
+/// The chat to start with.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ChatStart {
+    pub prompt: Option<String>,
+    pub options: ChatOptions,
+    /// Title for a new chat.
+    pub name: Option<String>,
+    pub account: Option<String>,
+    pub resume: Option<Resume>,
+}
+
 /// What the app was started with.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Launch {
     pub folder: Option<PathBuf>,
     pub files: Vec<OpenFile>,
+    pub chat: Option<ChatStart>,
 }
+
+/// What a command line asks for.
+#[derive(Debug, PartialEq)]
+pub enum Command {
+    Open(Box<Launch>),
+    Help,
+    Version,
+}
+
+pub const HELP: &str = "\
+Sennit, a code editor with an AI chat
+
+Usage: sennit [options] [file[:line] | folder]... [prompt]
+
+  sennit                          open the current folder
+  sennit src/main.rs:12           open a file at a line
+  sennit \"fix the failing test\"   open the current folder and send a message
+
+Chat
+  -c, --continue                  go on with the last chat in this folder
+  -r, --resume [id or title]      open an earlier chat, or pick one
+  -n, --name <name>               name the new chat
+      --account <name>            use this account
+      --model <model>             for example opus, sonnet, haiku
+      --effort <level>            low, medium, high, xhigh, max
+
+Claude's options (they stay with the chat)
+      --system-prompt <text>, --system-prompt-file <file>
+      --append-system-prompt <text>, --append-system-prompt-file <file>
+      --permission-mode <mode>    acceptEdits, auto, dontAsk, manual, plan
+      --add-dir <folders...>
+      --allowedTools, --disallowedTools, --tools <tools...>
+      --mcp-config <files...>, --strict-mcp-config
+      --settings <file or json>, --setting-sources <list>
+      --agent <name>, --agents <file or json>
+      --plugin-dir <folder>, --plugin-url <url>
+      --fallback-model <model>, --autocompact <size>, --betas <names...>
+      --restricted, --safe-mode, --disable-slash-commands, --[no-]chrome
+
+  -h, --help                      show this
+  -v, --version                   show the version
+";
 
 impl Launch {
     pub fn is_empty(&self) -> bool {
-        self.folder.is_none() && self.files.is_empty()
+        self.folder.is_none() && self.files.is_empty() && self.chat.is_none()
     }
 
-    /// Reads arguments: paths (relative ones from `cwd`), `file://` addresses, and
-    /// `path:line` or `path:line:column`. Options (`-x`) are ignored until a `--`. With
-    /// several folders the last one is used.
-    pub fn parse(args: impl IntoIterator<Item = String>, cwd: &Path) -> Self {
+    /// Reads paths (relative ones from `cwd`), `file://` addresses, and `path:line` or
+    /// `path:line:column`. With several folders the last one is used.
+    pub fn from_paths(paths: impl IntoIterator<Item = String>, cwd: &Path) -> Self {
         let mut out = Self::default();
-        let mut options = true;
-        for arg in args {
-            if options && arg == "--" {
-                options = false;
-                continue;
-            }
-            if arg.is_empty() || (options && arg.starts_with('-')) {
-                continue;
-            }
-            let (path, line) = split_line(&from_url(&arg).unwrap_or(arg), cwd);
+        for p in paths.into_iter().filter(|p| !p.is_empty()) {
+            let (path, line) = split_line(&from_url(&p).unwrap_or(p), cwd);
             if path.is_dir() {
                 out.folder = Some(path);
             } else {
@@ -59,6 +106,18 @@ impl Launch {
             }
         }
         out
+    }
+
+    /// Fills in the folder a terminal was in, where `claude` would run too. Without anything
+    /// for the chat, the home folder and `/` do not count: that is only where a terminal
+    /// starts, so the last folder is opened as usual.
+    pub fn in_folder(mut self, cwd: &Path, terminal: bool, home: Option<&Path>) -> Self {
+        let a_project = cwd.parent().is_some() && home != Some(cwd);
+        let bare = self.files.is_empty() && terminal && a_project;
+        if self.folder.is_none() && (self.chat.is_some() || bare) {
+            self.folder = Some(cwd.to_path_buf());
+        }
+        self
     }
 
     fn to_json(&self) -> String {
@@ -85,8 +144,65 @@ impl Launch {
         Some(Self {
             folder: None,
             files,
+            chat: None,
         })
     }
+}
+
+/// Reads a command line. The error is one sentence for the user.
+pub fn parse_command_line(
+    args: impl IntoIterator<Item = String>,
+    cwd: &Path,
+) -> Result<Command, String> {
+    // Older versions of macOS add `-psn_…` when the app is started from Finder.
+    let args = args.into_iter().filter(|a| !a.starts_with("-psn_"));
+    let parsed = options::parse(args.collect(), cwd)?;
+    if parsed.help {
+        return Ok(Command::Help);
+    }
+    if parsed.version {
+        return Ok(Command::Version);
+    }
+    if let [word] = parsed.words.as_slice() {
+        if options::is_subcommand(word) && !cwd.join(word).exists() {
+            return Err(format!(
+                "\u{201c}{word}\u{201d} is a command of `claude`; in Sennit this is under Settings \
+                 (to send it as a message, add another word)"
+            ));
+        }
+    }
+    let (paths, prompt): (Vec<_>, Vec<_>) = parsed
+        .words
+        .into_iter()
+        .filter(|w| !w.is_empty())
+        .partition(|w| looks_like_path(w, cwd));
+    let chat = ChatStart {
+        prompt: (!prompt.is_empty()).then(|| prompt.join(" ")),
+        options: parsed.options,
+        name: parsed.name,
+        account: parsed.account,
+        resume: parsed.resume,
+    };
+    let mut launch = Launch::from_paths(paths, cwd);
+    launch.chat = (chat != ChatStart::default()).then_some(chat);
+    Ok(Command::Open(Box::new(launch)))
+}
+
+/// Tells a file or folder from a message: it exists, or it is written like one (`src/new.rs`).
+fn looks_like_path(word: &str, cwd: &Path) -> bool {
+    if word.starts_with("file://") || split_line(word, cwd).0.exists() {
+        return true;
+    }
+    if word.contains(char::is_whitespace) || word.contains("://") {
+        return false;
+    }
+    let extension = word.rsplit_once('.').is_some_and(|(_, e)| {
+        e.chars().next().is_some_and(char::is_alphanumeric)
+            && e.chars().all(|c| c.is_alphanumeric() || c == ':')
+    });
+    // A single word such as `/review` is a command for the agent, not a missing file.
+    let nested = word.trim_start_matches('/').contains(['/', '\\']);
+    extension || nested
 }
 
 /// `name:12` and `name:12:5` mean a line, unless a file of exactly that name exists.
@@ -167,7 +283,11 @@ impl Instance {
 
     /// Gives the files to the running app. True when it took them, so this process can end.
     pub fn hand_over(&self, launch: &Launch) -> bool {
-        if self.lock.is_some() || launch.folder.is_some() || launch.files.is_empty() {
+        if self.lock.is_some()
+            || launch.folder.is_some()
+            || launch.chat.is_some()
+            || launch.files.is_empty()
+        {
             return false;
         }
         let name = format!("{}.json", std::process::id());
@@ -265,15 +385,17 @@ mod tests {
     use super::*;
 
     fn tempdir(tag: &str) -> PathBuf {
-        let d =
-            std::env::temp_dir().join(format!("claude-ide-test-la-{tag}-{}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("sennit-test-la-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
     }
 
     fn parse(args: &[&str], cwd: &Path) -> Launch {
-        Launch::parse(args.iter().map(|s| s.to_string()), cwd)
+        match parse_command_line(args.iter().map(|s| s.to_string()), cwd) {
+            Ok(Command::Open(l)) => *l,
+            other => panic!("{other:?}"),
+        }
     }
 
     #[core::prelude::v1::test]
@@ -300,14 +422,73 @@ mod tests {
                 file("new.txt", None),
             ]
         );
-        assert!(parse(&["-psn_0_1", "--flag", ""], &d).is_empty());
-        assert_eq!(parse(&["--", "-x"], &d).files, [file("-x", None)]);
+        assert!(parse(&["-psn_0_1", ""], &d).is_empty());
+        assert_eq!(parse(&["--", "-x.txt"], &d).files, [file("-x.txt", None)]);
         #[cfg(unix)]
         {
             let url = format!("file://{}/a%20b.rs", d.display());
             assert_eq!(parse(&[&url], &d).files, [file("a b.rs", None)]);
         }
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[core::prelude::v1::test]
+    fn tells_a_message_from_a_path() {
+        let d = tempdir("prompt");
+        std::fs::create_dir(d.join("proj")).unwrap();
+        let prompt = |args: &[&str]| parse(args, &d).chat.and_then(|c| c.prompt);
+        assert_eq!(
+            prompt(&["fix src/a.rs please"]).as_deref(),
+            Some("fix src/a.rs please")
+        );
+        assert_eq!(prompt(&["hello"]).as_deref(), Some("hello"));
+        assert_eq!(
+            prompt(&["fix", "the", "bug"]).as_deref(),
+            Some("fix the bug")
+        );
+        assert_eq!(prompt(&["why?"]).as_deref(), Some("why?"));
+        assert_eq!(prompt(&["/review"]).as_deref(), Some("/review"));
+        assert_eq!(
+            prompt(&["https://example.com/a.html"]).as_deref(),
+            Some("https://example.com/a.html")
+        );
+        for path in ["proj", "src/new.rs", "new.rs:12", "./proj"] {
+            assert_eq!(prompt(&[path]), None, "{path}");
+        }
+        let l = parse(&["proj", "--model", "opus", "explain this"], &d);
+        assert_eq!(l.folder, Some(d.join("proj")));
+        let chat = l.chat.unwrap();
+        assert_eq!(chat.options.model.as_deref(), Some("opus"));
+        assert_eq!(chat.prompt.as_deref(), Some("explain this"));
+
+        let line = |a: &[&str]| parse_command_line(a.iter().map(|s| s.to_string()), &d);
+        assert_eq!(line(&["--help"]), Ok(Command::Help));
+        assert_eq!(line(&["-v"]), Ok(Command::Version));
+        assert!(line(&["mcp"]).is_err() && line(&["--nope"]).is_err());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[core::prelude::v1::test]
+    fn a_terminal_starts_in_its_folder() {
+        let (home, work) = (Path::new("/home/x"), Path::new("/home/x/work"));
+        let folder = |l: Launch, cwd, terminal| l.in_folder(cwd, terminal, Some(home)).folder;
+        let chat = || Launch {
+            chat: Some(ChatStart::default()),
+            ..Launch::default()
+        };
+        assert_eq!(folder(Launch::default(), work, true), Some(work.into()));
+        assert_eq!(folder(Launch::default(), work, false), None);
+        assert_eq!(folder(Launch::default(), home, true), None);
+        assert_eq!(folder(Launch::default(), Path::new("/"), true), None);
+        assert_eq!(folder(chat(), home, true), Some(home.into()));
+        let file = Launch {
+            files: vec![OpenFile {
+                path: "/a.rs".into(),
+                line: None,
+            }],
+            ..Launch::default()
+        };
+        assert_eq!(folder(file, work, true), None, "goes to the running app");
     }
 
     #[core::prelude::v1::test]
@@ -321,6 +502,7 @@ mod tests {
                 path: "/x/ü.rs".into(),
                 line: Some(4),
             }],
+            chat: None,
         };
         assert!(!running.hand_over(&files), "it opens its own files itself");
 

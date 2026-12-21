@@ -167,7 +167,7 @@ pub(crate) fn entries(
 impl Workbench {
     /// Display name of the model chosen for `p`.
     pub(crate) fn model_label(&self, p: Provider) -> String {
-        match &self.model_prefs.get(p).model {
+        match &self.choice_for(self.current, p).model {
             None if p == Provider::Cursor => "Auto".to_string(),
             None => match self.default_model() {
                 Some(name) => format!("Default ({name})"),
@@ -202,8 +202,11 @@ impl Workbench {
     }
 
     /// Remembers the model a turn runs on, if the choice was left to the CLI.
-    pub(crate) fn note_model(&self, account: &store::Account, model: &str) {
-        let left_to_cli = self.model_prefs.get(account.provider).model.is_none();
+    pub(crate) fn note_model(&self, chat_id: i64, account: &store::Account, model: &str) {
+        let left_to_cli = self
+            .choice_for(Some(chat_id), account.provider)
+            .model
+            .is_none();
         if account.provider == Provider::Claude && left_to_cli && is_valid_id(model) {
             let _ = self.db.set_setting(&default_model_key(account.id), model);
         }
@@ -253,6 +256,7 @@ impl Workbench {
             .db
             .set_setting(&setting_key(p, "model"), id.as_deref().unwrap_or(""));
         self.model_prefs.get_mut(p).model = id;
+        self.drop_own_choice(|o| o.model = None);
         self.model_picker = None;
         cx.notify();
     }
@@ -267,6 +271,7 @@ impl Workbench {
             .db
             .set_setting(&setting_key(p, "effort"), effort.as_deref().unwrap_or(""));
         self.model_prefs.get_mut(p).effort = effort;
+        self.drop_own_choice(|o| o.effort = None);
         cx.notify();
     }
 
@@ -297,7 +302,7 @@ impl Workbench {
         if !self.model_error.is_empty() {
             list = list.child(widgets::banner(self.model_error.clone(), theme.danger));
         }
-        let current = self.model_prefs.get(p).model.clone();
+        let current = self.choice_for(self.current, p).model;
         let default = self.default_model();
         for (i, e) in entries(p, &self.cursor_models, default.as_deref(), &filter)
             .into_iter()

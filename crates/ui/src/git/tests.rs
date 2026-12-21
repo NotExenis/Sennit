@@ -4,7 +4,7 @@ use super::*;
 
 fn repo(tag: &str) -> Option<PathBuf> {
     Command::new("git").arg("--version").output().ok()?;
-    let d = std::env::temp_dir().join(format!("claude-ide-git-{tag}-{}", std::process::id()));
+    let d = std::env::temp_dir().join(format!("sennit-git-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).ok()?;
     for args in [
@@ -29,8 +29,7 @@ fn repo(tag: &str) -> Option<PathBuf> {
 /// A bare repository standing in for the remote, and a clone of it with one commit.
 fn with_remote(tag: &str) -> Option<(PathBuf, PathBuf)> {
     let work = repo(&format!("{tag}-work"))?;
-    let bare =
-        std::env::temp_dir().join(format!("claude-ide-git-{tag}-bare-{}", std::process::id()));
+    let bare = std::env::temp_dir().join(format!("sennit-git-{tag}-bare-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&bare);
     Command::new("git")
         .args(["init", "-q", "--bare"])
@@ -289,8 +288,7 @@ fn pull_fast_forwards_new_commits_from_the_remote() {
     };
     push(&d).unwrap();
     // Another clone adds a commit to the remote.
-    let other =
-        std::env::temp_dir().join(format!("claude-ide-git-pull-other-{}", std::process::id()));
+    let other = std::env::temp_dir().join(format!("sennit-git-pull-other-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&other);
     run(
         &d,
@@ -321,10 +319,8 @@ fn a_repository_with_a_readme_on_the_remote_can_be_joined_and_pushed() {
     let Some((d, bare)) = with_remote("readme") else {
         return;
     };
-    let other = std::env::temp_dir().join(format!(
-        "claude-ide-git-readme-other-{}",
-        std::process::id()
-    ));
+    let other =
+        std::env::temp_dir().join(format!("sennit-git-readme-other-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&other);
     Command::new("git")
         .args(["clone", "-q"])
@@ -398,14 +394,13 @@ fn a_remote_can_be_checked_without_changing_anything() {
     cleanup(&[&d, &bare]);
 }
 
-/// Manual check against a real remote: `CLAUDE_IDE_LIVE_PUSH_DIR=<clone> cargo test -p ui
+/// Manual check against a real remote: `SENNIT_LIVE_PUSH_DIR=<clone> cargo test -p ui
 /// live_push -- --ignored --nocapture`. Pushes the clone's current branch with the app's
 /// own `push_checked`; passes if it works or if it asks for a terminal login.
 #[test]
 #[ignore = "pushes to a real remote"]
 fn live_push() {
-    let dir =
-        PathBuf::from(std::env::var("CLAUDE_IDE_LIVE_PUSH_DIR").expect("set the clone folder"));
+    let dir = PathBuf::from(std::env::var("SENNIT_LIVE_PUSH_DIR").expect("set the clone folder"));
     let out = push_checked(&dir);
     eprintln!("push result: {out:?}");
     match out {
@@ -624,8 +619,7 @@ fn fetch_updates_behind_counts() {
         return;
     };
     push(&d).unwrap();
-    let other =
-        std::env::temp_dir().join(format!("claude-ide-git-fetch-other-{}", std::process::id()));
+    let other = std::env::temp_dir().join(format!("sennit-git-fetch-other-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&other);
     run(
         &d,
@@ -760,10 +754,8 @@ fn clone_copies_a_repository_and_refuses_unsafe_targets() {
         return;
     };
     push(&work).unwrap();
-    let parent = std::env::temp_dir().join(format!(
-        "claude-ide-git-clone-parent-{}",
-        std::process::id()
-    ));
+    let parent =
+        std::env::temp_dir().join(format!("sennit-git-clone-parent-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&parent);
     std::fs::create_dir_all(&parent).unwrap();
     let dest = parent.join("copy");
@@ -785,7 +777,7 @@ fn clone_copies_a_repository_and_refuses_unsafe_targets() {
 
 #[test]
 fn init_makes_a_repository() {
-    let d = std::env::temp_dir().join(format!("claude-ide-git-init-{}", std::process::id()));
+    let d = std::env::temp_dir().join(format!("sennit-git-init-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
     if Command::new("git").arg("--version").output().is_err() {

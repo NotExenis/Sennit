@@ -1,6 +1,6 @@
 //! A small extension that shows what the SDK can do: completions, and commands that
 //! show a message, insert text and write a file.
-use claude_ide_ext_sdk::{self as ide, CompletionItem, CompletionRequest};
+use sennit_ext_sdk::{self as ide, CompletionItem, CompletionRequest};
 
 ide::export_extension!(completions = complete, command = run);
 

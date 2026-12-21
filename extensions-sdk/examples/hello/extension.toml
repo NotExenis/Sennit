@@ -1,7 +1,7 @@
 id = "example.hello"
 name = "Hello Example"
 version = "0.1.0"
-author = "claude-ide"
+author = "sennit"
 license = "MIT"
 api = 1
 description = "A tiny extension: a warm theme, Rust snippets, completions and three commands."

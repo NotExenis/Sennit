@@ -381,7 +381,7 @@ cat -- "$p""#,
         let script = format!(
             r#"p={p}
 p=$(readlink -f -- "$p" 2>/dev/null || printf %s "$p")
-t="$p.claude-ide-tmp.$$"
+t="$p.sennit-tmp.$$"
 {check}
 if [ -e "$p" ]; then cp -p -- "$p" "$t" || exit 5; else : > "$t" || exit 5; fi
 printf %s '{b64}' | b64d > "$t" || {{ rm -f -- "$t"; exit 5; }}
@@ -487,10 +487,8 @@ mod tests {
 
     #[cfg(unix)]
     fn tmp(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!(
-            "claude-ide-remote-fs-{name}-{}",
-            std::process::id()
-        ));
+        let d =
+            std::env::temp_dir().join(format!("sennit-remote-fs-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         // macOS temp folders are symlinks (/var -> /private/var): compare real paths.
@@ -577,7 +575,7 @@ mod tests {
         assert!(!std::fs::read_dir(&d)
             .unwrap()
             .flatten()
-            .any(|e| e.file_name().to_string_lossy().contains("claude-ide-tmp")));
+            .any(|e| e.file_name().to_string_lossy().contains("sennit-tmp")));
         let _ = std::fs::remove_dir_all(&d);
     }
 

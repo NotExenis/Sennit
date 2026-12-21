@@ -15,7 +15,7 @@ async fn full_cycle_over_ssh() {
     let work =
         PathBuf::from(std::env::var("REMOTE_TEST_DIR").expect("REMOTE_TEST_DIR")).join("cycle");
     std::fs::create_dir_all(&work).unwrap();
-    let control = std::env::temp_dir().join(format!("cide-ssh-live-{}", std::process::id()));
+    let control = std::env::temp_dir().join(format!("sennit-ssh-live-{}", std::process::id()));
     std::fs::create_dir_all(&control).unwrap();
 
     let target = Target::parse(&format!("{user}@127.0.0.1:{port}")).unwrap();
@@ -110,7 +110,7 @@ async fn mounts_a_remote_folder_with_sshfs() {
     let user = std::env::var("USER").expect("USER");
     let work =
         PathBuf::from(std::env::var("REMOTE_TEST_DIR").expect("REMOTE_TEST_DIR")).join("mount");
-    let data = std::env::temp_dir().join(format!("cide-mount-live-{}", std::process::id()));
+    let data = std::env::temp_dir().join(format!("sennit-mount-live-{}", std::process::id()));
     let control = data.join("ssh-control");
     std::fs::create_dir_all(&control).unwrap();
     std::fs::create_dir_all(&work).unwrap();

@@ -8,4 +8,4 @@ publish = false
 crate-type = ["cdylib"]
 
 [dependencies]
-claude-ide-ext-sdk = { path = "../../sdk" }
+sennit-ext-sdk = { path = "../../sdk" }

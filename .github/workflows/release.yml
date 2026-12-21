@@ -87,18 +87,18 @@ jobs:
         run: |
           python3 scripts/third-party-licenses.py > THIRD_PARTY_LICENSES.txt
           mkdir -p dist/stage
-          cp target/release/ui.exe dist/stage/claude-ide.exe
+          cp target/release/ui.exe dist/stage/sennit.exe
           cp LICENSE-MIT LICENSE-APACHE NOTICE THIRD_PARTY_LICENSES.txt dist/stage/
       - name: Installer (Inno Setup)
         shell: pwsh
         run: |
           choco install innosetup -y --no-progress
           & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DAppVersion=${{ needs.version.outputs.version }}" "/DSourceDir=$PWD\dist\stage" packaging\windows\installer.iss
-          Move-Item "dist\stage\claude-ide-${{ needs.version.outputs.version }}-windows-x64-setup.exe" dist\
+          Move-Item "dist\stage\sennit-${{ needs.version.outputs.version }}-windows-x64-setup.exe" dist\
       # Portable zip for Scoop (distribute.yml).
       - name: Portable zip
         shell: pwsh
-        run: Compress-Archive -Path dist\stage\* -DestinationPath "dist\claude-ide-${{ needs.version.outputs.version }}-windows-x64.zip"
+        run: Compress-Archive -Path dist\stage\* -DestinationPath "dist\sennit-${{ needs.version.outputs.version }}-windows-x64.zip"
       - uses: actions/upload-artifact@v4
         with:
           name: windows
@@ -134,7 +134,7 @@ jobs:
 
   publish:
     name: draft release
-    needs: [linux, windows, macos]
+    needs: [version, linux, windows, macos]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -147,6 +147,18 @@ jobs:
         with:
           path: assets
           merge-multiple: true
+      # 0.1.12 and older look for updates under the app's old name. Copies, so they are in the
+      # signed checksums too. Drop this step once nobody updates from those versions any more.
+      - name: Copies under the old name
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          cd assets
+          for f in "sennit-$VERSION-x86_64.AppImage" "sennit-$VERSION-x86_64.AppImage.zsync" \
+            "sennit-$VERSION-windows-x64-setup.exe" "sennit-$VERSION-macos-universal.dmg"; do
+            [ -f "$f" ] || { echo "::warning::no $f to copy"; continue; }
+            cp "$f" "claude-ide-${f#sennit-}"
+          done
       - name: Checksums
         run: cd assets && sha256sum * > SHA256SUMS && cat SHA256SUMS
       - name: Sign the checksums (the app only installs updates signed with this key)

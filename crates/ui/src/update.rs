@@ -97,9 +97,9 @@ pub fn platform() -> Platform {
 /// The release asset that matches this installation.
 pub fn asset_name(version: &str, platform: &Platform) -> Option<String> {
     match platform {
-        Platform::AppImage(_) => Some(format!("claude-ide-{version}-x86_64.AppImage")),
-        Platform::WindowsInstaller => Some(format!("claude-ide-{version}-windows-x64-setup.exe")),
-        Platform::MacApp(_) => Some(format!("claude-ide-{version}-macos-universal.dmg")),
+        Platform::AppImage(_) => Some(format!("sennit-{version}-x86_64.AppImage")),
+        Platform::WindowsInstaller => Some(format!("sennit-{version}-windows-x64-setup.exe")),
+        Platform::MacApp(_) => Some(format!("sennit-{version}-macos-universal.dmg")),
         Platform::Manual(_) => None,
     }
 }
@@ -166,7 +166,8 @@ pub fn parse_pubkey(text: &str) -> Option<String> {
     ok.then(|| format!("{kind} {key}"))
 }
 
-/// The identity and namespace release signatures are made and checked with.
+/// The identity and namespace release signatures are made and checked with. Still the app's old
+/// name: installed copies only accept signatures made with exactly this one.
 pub const SIGNER: &str = "claude-ide-release";
 
 /// `1.2.3`, `v1.2.3` or `1.2.3+build` as numbers. Pre-releases (`1.2.3-rc1`) are not versions
@@ -535,7 +536,7 @@ pub async fn fetch_latest(repo: &str) -> Result<Release, String> {
                 "Accept: application/vnd.github+json",
             ])
             .arg("-H")
-            .arg(format!("User-Agent: claude-ide/{CURRENT}"))
+            .arg(format!("User-Agent: Sennit/{CURRENT}"))
             .arg(&url)
             .stdin(Stdio::null())
             .kill_on_drop(true)
@@ -656,25 +657,25 @@ mod tests {
     #[core::prelude::v1::test]
     fn release_assets_are_restricted_to_the_repository() {
         let json = r#"{"tag_name":"v0.2.0","html_url":"https://github.com/o/r/releases/tag/v0.2.0","assets":[
-          {"name":"claude-ide-0.2.0-x86_64.AppImage","browser_download_url":"https://github.com/o/r/releases/download/v0.2.0/claude-ide-0.2.0-x86_64.AppImage"},
+          {"name":"sennit-0.2.0-x86_64.AppImage","browser_download_url":"https://github.com/o/r/releases/download/v0.2.0/sennit-0.2.0-x86_64.AppImage"},
           {"name":"SHA256SUMS","browser_download_url":"https://github.com/o/r/releases/download/v0.2.0/SHA256SUMS"},
           {"name":"../evil","browser_download_url":"https://github.com/o/r/releases/download/v0.2.0/evil"},
           {"name":"other","browser_download_url":"https://evil.example/o/r/releases/download/x"},
           {"name":"also-other","browser_download_url":"https://github.com/someone/else/releases/download/x/y"}]}"#;
         let r = parse_latest(json, "o/r").unwrap();
         let names: Vec<_> = r.assets.iter().map(|a| a.name.as_str()).collect();
-        assert_eq!(names, ["claude-ide-0.2.0-x86_64.AppImage", "SHA256SUMS"]);
+        assert_eq!(names, ["sennit-0.2.0-x86_64.AppImage", "SHA256SUMS"]);
     }
 
     #[core::prelude::v1::test]
     fn picks_the_right_asset_and_reads_checksums() {
         assert_eq!(
             asset_name("0.2.0", &Platform::AppImage("/x".into())).unwrap(),
-            "claude-ide-0.2.0-x86_64.AppImage"
+            "sennit-0.2.0-x86_64.AppImage"
         );
         assert_eq!(
             asset_name("0.2.0", &Platform::WindowsInstaller).unwrap(),
-            "claude-ide-0.2.0-windows-x64-setup.exe"
+            "sennit-0.2.0-windows-x64-setup.exe"
         );
         assert!(asset_name("0.2.0", &Platform::Manual("x")).is_none());
         let h = "a".repeat(64);
@@ -694,26 +695,20 @@ mod tests {
     #[core::prelude::v1::test]
     fn finds_the_mac_bundle_and_refuses_copies_it_must_not_replace() {
         assert_eq!(
-            mac_bundle(Path::new(
-                "/Applications/Sennit.app/Contents/MacOS/claude-ide"
-            ))
-            .unwrap(),
+            mac_bundle(Path::new("/Applications/Sennit.app/Contents/MacOS/sennit")).unwrap(),
             PathBuf::from("/Applications/Sennit.app")
         );
         assert_eq!(
-            mac_bundle(Path::new(
-                "/Users/x/Apps/Sennit.app/Contents/MacOS/claude-ide"
-            ))
-            .unwrap(),
+            mac_bundle(Path::new("/Users/x/Apps/Sennit.app/Contents/MacOS/sennit")).unwrap(),
             PathBuf::from("/Users/x/Apps/Sennit.app")
         );
         for bad in [
-            "/usr/local/bin/claude-ide",
-            "/Applications/Sennit/Contents/MacOS/claude-ide",
-            "/Applications/Sennit.app/Contents/Resources/claude-ide",
-            "claude-ide",
-            "/Volumes/Sennit 0.2.0/Sennit.app/Contents/MacOS/claude-ide",
-            "/private/var/folders/ab/T/AppTranslocation/1234/d/Sennit.app/Contents/MacOS/claude-ide",
+            "/usr/local/bin/sennit",
+            "/Applications/Sennit/Contents/MacOS/sennit",
+            "/Applications/Sennit.app/Contents/Resources/sennit",
+            "sennit",
+            "/Volumes/Sennit 0.2.0/Sennit.app/Contents/MacOS/sennit",
+            "/private/var/folders/ab/T/AppTranslocation/1234/d/Sennit.app/Contents/MacOS/sennit",
         ] {
             assert!(mac_bundle(Path::new(bad)).is_err(), "{bad}");
         }
@@ -723,7 +718,7 @@ mod tests {
                 &Platform::MacApp("/Applications/Sennit.app".into())
             )
             .unwrap(),
-            "claude-ide-0.2.0-macos-universal.dmg"
+            "sennit-0.2.0-macos-universal.dmg"
         );
         let open = launch_command(Path::new("/Applications/Sennit.app"));
         assert_eq!(open.get_program(), "/usr/bin/open");
@@ -731,8 +726,8 @@ mod tests {
             open.get_args().collect::<Vec<_>>(),
             ["-n", "/Applications/Sennit.app"]
         );
-        let direct = launch_command(Path::new("/home/x/claude-ide.AppImage"));
-        assert_eq!(direct.get_program(), "/home/x/claude-ide.AppImage");
+        let direct = launch_command(Path::new("/home/x/sennit.AppImage"));
+        assert_eq!(direct.get_program(), "/home/x/sennit.AppImage");
         assert_eq!(direct.get_args().count(), 0);
     }
 
@@ -806,7 +801,7 @@ mod tests {
         key: &Path,
         tamper: bool,
     ) -> Release {
-        let name = format!("claude-ide-{version}-x86_64.AppImage");
+        let name = format!("sennit-{version}-x86_64.AppImage");
         let asset = dir.join(&name);
         std::fs::write(&asset, payload).unwrap();
         let sums = dir.join("SHA256SUMS");
@@ -844,7 +839,7 @@ mod tests {
         let d = tmpdir("apply");
         let (key, public) = make_key(&d, "release");
         let (_, other_public) = make_key(&d, "attacker");
-        let current = d.join("claude-ide.AppImage");
+        let current = d.join("sennit.AppImage");
         let platform = Platform::AppImage(current.clone());
         let fresh = |name: &str, payload: &[u8], tamper: bool| {
             let site = d.join(name);
@@ -860,7 +855,7 @@ mod tests {
         assert_eq!(done, Applied::Restart(current.clone()));
         assert_eq!(std::fs::read(&current).unwrap(), b"new version");
         assert!(
-            !d.join("claude-ide.AppImage.new").exists(),
+            !d.join("sennit.AppImage.new").exists(),
             "no leftover temp file"
         );
         #[cfg(unix)]
@@ -879,7 +874,7 @@ mod tests {
             assert!(err.contains(why), "{err}");
             assert_eq!(std::fs::read(&current).unwrap(), b"old version", "{why}");
             assert!(
-                !d.join("claude-ide.AppImage.new").exists(),
+                !d.join("sennit.AppImage.new").exists(),
                 "{why}: temp file removed"
             );
         };
@@ -895,11 +890,7 @@ mod tests {
         refuse(&unsigned, &public, "not signed");
         let mut no_asset = fresh("noasset", b"new version", false);
         no_asset.assets.retain(|a| !a.name.ends_with(".AppImage"));
-        refuse(
-            &no_asset,
-            &public,
-            "has no claude-ide-0.2.0-x86_64.AppImage",
-        );
+        refuse(&no_asset, &public, "has no sennit-0.2.0-x86_64.AppImage");
         // And the real downloader never fetches anything but https.
         assert!(download("http://example.com/x", &work.join("x")).is_err());
         assert!(download("file:///etc/passwd", &work.join("y")).is_err());

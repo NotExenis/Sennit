@@ -100,7 +100,7 @@ Write it in Rust with the SDK (`extensions-sdk/sdk`), or in anything that compil
 WebAssembly module (`wasm32-unknown-unknown`). With the SDK:
 
 ```rust
-use claude_ide_ext_sdk::{self as ide, CompletionItem, CompletionRequest};
+use sennit_ext_sdk::{self as ide, CompletionItem, CompletionRequest};
 
 ide::export_extension!(completions = complete, command = run);
 

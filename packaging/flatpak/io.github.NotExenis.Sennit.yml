@@ -11,7 +11,7 @@ id: io.github.NotExenis.Sennit
 runtime: org.freedesktop.Platform
 runtime-version: '26.08'
 sdk: org.freedesktop.Sdk
-command: claude-ide
+command: sennit
 finish-args:
   - --share=ipc
   - --socket=wayland
@@ -32,16 +32,16 @@ modules:
   - name: sennit
     buildsystem: simple
     build-commands:
-      - install -Dm755 bin/claude-ide /app/bin/claude-ide
+      - install -Dm755 bin/sennit /app/bin/sennit
       - |
         for d in share/icons/hicolor/*/apps; do
           size="${d#share/icons/hicolor/}"; size="${size%/apps}"
-          for f in "$d"/claude-ide.*; do
+          for f in "$d"/sennit.*; do
             install -Dm644 "$f" "/app/share/icons/hicolor/$size/apps/io.github.NotExenis.Sennit.${f##*.}"
           done
         done
-      - sed -e 's|^Exec=.*|Exec=claude-ide %F|' -e 's|^Icon=.*|Icon=io.github.NotExenis.Sennit|'
-        share/applications/claude-ide.desktop > io.github.NotExenis.Sennit.desktop
+      - sed -e 's|^Exec=.*|Exec=sennit %F|' -e 's|^Icon=.*|Icon=io.github.NotExenis.Sennit|'
+        share/applications/sennit.desktop > io.github.NotExenis.Sennit.desktop
       - install -Dm644 io.github.NotExenis.Sennit.desktop /app/share/applications/io.github.NotExenis.Sennit.desktop
       - install -Dm644 share/metainfo/io.github.NotExenis.Sennit.metainfo.xml
         /app/share/metainfo/io.github.NotExenis.Sennit.metainfo.xml
@@ -51,7 +51,7 @@ modules:
             fusermount xdg-open host-shell; do
           ln -s host-run "/app/libexec/host-bin/$name"
         done
-      - install -Dm644 -t /app/share/doc/claude-ide share/doc/claude-ide/*
+      - install -Dm644 -t /app/share/doc/sennit share/doc/sennit/*
     sources:
       - type: archive
         url: https://github.com/NotExenis/Sennit/releases/download/v0.1.12/claude-ide-0.1.12-linux-x86_64.tar.gz
@@ -61,6 +61,6 @@ modules:
           type: json
           url: https://api.github.com/repos/NotExenis/Sennit/releases/latest
           version-query: .tag_name | sub("^v"; "")
-          url-query: .assets[] | select(.name == "claude-ide-" + $version + "-linux-x86_64.tar.gz") | .browser_download_url
+          url-query: .assets[] | select(.name == "sennit-" + $version + "-linux-x86_64.tar.gz") | .browser_download_url
       - type: file
         path: host-run

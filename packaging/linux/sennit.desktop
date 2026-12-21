@@ -2,9 +2,9 @@
 Type=Application
 Name=Sennit
 Comment=Native code editor with a built-in AI chat
-Exec=claude-ide %F
+Exec=sennit %F
 MimeType=text/plain;
-Icon=claude-ide
+Icon=sennit
 Terminal=false
 Categories=Development;IDE;TextEditor;
-StartupWMClass=claude-ide
+StartupWMClass=sennit

@@ -381,6 +381,7 @@ mod tests {
             allow_shell: false,
             instructions: String::new(),
             mcp_config: None,
+            extra_args: Vec::new(),
             images: Vec::new(),
         }
     }

@@ -23,6 +23,7 @@ mod recovery;
 mod reorder;
 mod session;
 mod settings;
+mod terminal_command;
 mod terminal_keys;
 mod theme;
 mod update;
@@ -35,13 +36,32 @@ use gpui_kit::*;
 use workbench::Workbench;
 
 fn main() {
-    // Before anything else starts a thread (it changes the environment).
-    login_path::adopt_login_shell_path();
+    // These two change the environment, so they come before anything that starts a thread.
+    let terminal = terminal_command::started_in_terminal();
     let cwd = std::env::current_dir().unwrap_or_default();
     let args = std::env::args_os()
         .skip(1)
         .map(|a| a.to_string_lossy().into_owned());
-    let mut start = launch::Launch::parse(args, &cwd);
+    let start = match launch::parse_command_line(args, &cwd) {
+        Ok(launch::Command::Open(l)) => *l,
+        Ok(launch::Command::Help) => {
+            print!("{}", launch::HELP);
+            return;
+        }
+        Ok(launch::Command::Version) => {
+            println!("{} {}", brand::APP_NAME, update::CURRENT);
+            return;
+        }
+        Err(e) => {
+            eprintln!("sennit: {e}");
+            std::process::exit(2);
+        }
+    };
+    if terminal_command::detach() {
+        return;
+    }
+    login_path::adopt_login_shell_path();
+    let mut start = start.in_folder(&cwd, terminal, std::env::home_dir().as_deref());
     let instance = launch::Instance::join(&workbench::data_root());
     if instance.hand_over(&start) {
         return;
@@ -53,7 +73,9 @@ fn main() {
     launch::send(start);
     let app = gpui_kit::application().with_assets(gpui_kit::assets::AllAssets);
     // macOS sends files here instead of as arguments, also while the app runs.
-    app.on_open_urls(|urls| launch::send(launch::Launch::parse(urls, std::path::Path::new("/"))));
+    app.on_open_urls(|urls| {
+        launch::send(launch::Launch::from_paths(urls, std::path::Path::new("/")))
+    });
     app.run(move |cx| {
         gpui_kit::init(cx);
         theme::install(cx);

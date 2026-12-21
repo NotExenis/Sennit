@@ -41,8 +41,8 @@ def main():
     if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", date):
         sys.exit(f"bump-packaging: bad date {date!r}")
 
-    tarball = f"{REPO}/releases/download/v{version}/claude-ide-{version}-linux-x86_64.tar.gz"
-    zipfile = f"{REPO}/releases/download/v{version}/claude-ide-{version}-windows-x64.zip"
+    tarball = f"{REPO}/releases/download/v{version}/sennit-{version}-linux-x86_64.tar.gz"
+    zipfile = f"{REPO}/releases/download/v{version}/sennit-{version}-windows-x64.zip"
 
     text = PKGBUILD.read_text()
     old_ver = re.search(r"^pkgver=(.*)$", text, re.M)
@@ -56,6 +56,13 @@ def main():
     scoop["version"] = version
     scoop["architecture"]["64bit"]["url"] = zipfile
     scoop["architecture"]["64bit"]["hash"] = win_sha
+    # The bucket is read straight from main, so the new program and file names may only appear
+    # together with the first release that uses them.
+    scoop["bin"] = [["sennit.exe", "sennit"]]
+    scoop["shortcuts"] = [["sennit.exe", "Sennit"]]
+    scoop["autoupdate"]["architecture"]["64bit"]["url"] = (
+        f"{REPO}/releases/download/v$version/sennit-$version-windows-x64.zip"
+    )
     SCOOP.write_text(json.dumps(scoop, indent=4) + "\n")
 
     text = FLATPAK.read_text()

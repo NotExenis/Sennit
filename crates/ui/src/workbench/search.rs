@@ -45,16 +45,13 @@ impl Workbench {
         .detach();
     }
 
-    /// Dev aid for screenshots (debug builds): `CLAUDE_IDE_SEARCH_PREVIEW=<hit index>` pins that
+    /// Dev aid for screenshots (debug builds): `SENNIT_SEARCH_PREVIEW=<hit index>` pins that
     /// hit's hover card on screen, since a hover cannot be produced from a script.
     pub(crate) fn dev_search_preview(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !cfg!(debug_assertions) {
             return None;
         }
-        let i: usize = std::env::var("CLAUDE_IDE_SEARCH_PREVIEW")
-            .ok()?
-            .parse()
-            .ok()?;
+        let i: usize = std::env::var("SENNIT_SEARCH_PREVIEW").ok()?.parse().ok()?;
         let card = self.search_preview(i)?.view(cx);
         Some(
             div()

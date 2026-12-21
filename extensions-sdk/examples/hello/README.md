@@ -9,4 +9,4 @@ cd extensions-sdk
 ./build-example.sh                 # compiles examples/hello to ext.wasm
 ```
 
-Then in claude-ide: Extensions -> From folder... -> choose `extensions-sdk/examples/hello`.
+Then in Sennit: Extensions -> From folder... -> choose `extensions-sdk/examples/hello`.

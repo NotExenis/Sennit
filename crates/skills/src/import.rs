@@ -73,8 +73,7 @@ mod tests {
     use std::path::PathBuf;
 
     fn tempdir(tag: &str) -> PathBuf {
-        let d =
-            std::env::temp_dir().join(format!("claude-ide-import-{tag}-{}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("sennit-import-{tag}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
         d

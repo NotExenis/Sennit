@@ -59,8 +59,18 @@ on a server once it is connected. Quitting after the unsaved-changes warning del
 Starting with paths (`launch.rs`): the first app to start holds `<data>/instance.lock`. A later start
 with only files leaves a request in `<data>/open-requests/`, which the first app picks up (it looks
 four times a second, unless it shows a folder on a server); without an answer in 1.5 s the new process
-opens the files itself. A folder, or no arguments, always starts a separate window. macOS sends files
-through `on_open_urls` instead.
+opens the files itself. A folder, a chat, or no arguments always starts a separate window. macOS sends
+files through `on_open_urls` instead.
+
+Starting like `claude` (`agents::options`, `ui/launch.rs`, `ui/workbench/launch_chat.rs`,
+`ui/terminal_command.rs`): every option is looked up in one table that passes it on (paths made
+absolute), ignores it, or refuses it with a reason (`--dangerously-skip-permissions`, `-p`, ...);
+unknown options are refused. The accepted ones are stored per chat as JSON (`chats.options`) and
+added to every turn of that chat on a Claude account; `--append-system-prompt` is joined with the
+app's own appended text. Words that are not paths become the first message, sent once the account
+check is done. Started from a terminal, the app opens the terminal's folder and restarts itself in the
+background so the terminal is free (not in debug builds or the Flatpak); on Windows it attaches to
+the parent console for help and errors.
 
 Indentation (`indent.rs`): `load_for_tab` works out a `FileStyle`: `.editorconfig` first (local files),
 then what the text shows, then the settings. It also carries `.editorconfig`'s trailing-whitespace and

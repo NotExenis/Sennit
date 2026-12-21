@@ -41,11 +41,11 @@ const BAR_HEIGHT: f32 = 22.;
 /// How close to the left, right or bottom edge the pointer must be to move a panel there.
 const EDGE: f32 = 36.;
 
-/// Starting width of a side dock. Developer aid (debug builds): `CLAUDE_IDE_DOCK_WIDTH=<px>`
+/// Starting width of a side dock. Developer aid (debug builds): `SENNIT_DOCK_WIDTH=<px>`
 /// starts both side docks at that width, to check narrow panels.
 fn side_dock_width(default: f32) -> f32 {
     #[cfg(debug_assertions)]
-    if let Some(w) = std::env::var("CLAUDE_IDE_DOCK_WIDTH")
+    if let Some(w) = std::env::var("SENNIT_DOCK_WIDTH")
         .ok()
         .and_then(|v| v.parse::<f32>().ok())
     {
@@ -468,10 +468,10 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        // Developer aid (debug builds): `CLAUDE_IDE_DROP_PREVIEW=left|right|bottom|<panel>`
+        // Developer aid (debug builds): `SENNIT_DROP_PREVIEW=left|right|bottom|<panel>`
         // shows the indicator for that target without dragging (the terminal is "dragged").
         #[cfg(debug_assertions)]
-        if let Ok(v) = std::env::var("CLAUDE_IDE_DROP_PREVIEW") {
+        if let Ok(v) = std::env::var("SENNIT_DROP_PREVIEW") {
             self.panel_drag = Some(Panel::Terminal);
             self.drop_target = Dock::parse(&v)
                 .map(DropTarget::Edge)

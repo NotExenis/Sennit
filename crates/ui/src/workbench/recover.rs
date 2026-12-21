@@ -129,6 +129,9 @@ impl Workbench {
             self.screen = Screen::Workbench;
             self.open_file_at(f.path, f.line, window, cx);
         }
+        if let Some(chat) = l.chat {
+            self.start_launch_chat(chat, window, cx);
+        }
     }
 
     /// The server's folder is open: brings back unsaved edits to its files.

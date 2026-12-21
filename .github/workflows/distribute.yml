@@ -53,15 +53,15 @@ jobs:
         run: |
           mkdir assets && cd assets
           gh release download "$TAG" --repo "$GITHUB_REPOSITORY" \
-            -p "claude-ide-$VERSION-linux-x86_64.tar.gz" -p "claude-ide-$VERSION-windows-x64.zip" -p SHA256SUMS
+            -p "sennit-$VERSION-linux-x86_64.tar.gz" -p "sennit-$VERSION-windows-x64.zip" -p SHA256SUMS
           sha256sum --check --ignore-missing SHA256SUMS
       - name: Update the manifests
         env:
           VERSION: ${{ steps.v.outputs.version }}
           DATE: ${{ github.event.release.published_at }}
         run: |
-          linux=$(sha256sum "assets/claude-ide-$VERSION-linux-x86_64.tar.gz" | cut -d' ' -f1)
-          windows=$(sha256sum "assets/claude-ide-$VERSION-windows-x64.zip" | cut -d' ' -f1)
+          linux=$(sha256sum "assets/sennit-$VERSION-linux-x86_64.tar.gz" | cut -d' ' -f1)
+          windows=$(sha256sum "assets/sennit-$VERSION-windows-x64.zip" | cut -d' ' -f1)
           day="${DATE%%T*}"
           python3 scripts/bump-packaging.py "$VERSION" "$linux" "$windows" ${day:+"$day"}
       - name: Commit to main
@@ -136,6 +136,6 @@ jobs:
         uses: vedantmgoyal9/winget-releaser@v2
         with:
           identifier: NotExenis.Sennit
-          installers-regex: '-windows-x64-setup\.exe$'
+          installers-regex: 'sennit-[0-9.]+-windows-x64-setup\.exe$'
           release-tag: ${{ needs.manifests.outputs.tag }}
           token: ${{ secrets.WINGET_TOKEN }}

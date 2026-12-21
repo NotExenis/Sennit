@@ -37,6 +37,7 @@ mod hosts;
 mod idle;
 mod image_tab;
 mod keys_view;
+mod launch_chat;
 mod mcp_view;
 mod models;
 mod palette;
@@ -348,6 +349,10 @@ pub struct Workbench {
     pub(crate) grants: HashMap<i64, Grants>,
     /// What the user chose for chats left idle, until their next message.
     pub(crate) idle_choices: HashMap<i64, idle::Choice>,
+    /// Options chats were started with from a terminal.
+    pub(crate) chat_options: launch_chat::PerChat,
+    /// Title for the new chat, when one was given on the command line.
+    pub(crate) new_chat_name: Option<String>,
     pub(crate) notice: String,
     /// The `/usage` card is open above the composer.
     pub(crate) usage_card: bool,
@@ -627,9 +632,7 @@ pub struct Workbench {
 
 /// The app's data folder (database, account folders, skills, extensions).
 pub(crate) fn data_root() -> PathBuf {
-    directories::ProjectDirs::from("", "", crate::brand::DATA_DIR_NAME)
-        .map(|d| d.data_dir().to_path_buf())
-        .unwrap_or_else(|| PathBuf::from("."))
+    crate::brand::data_dir().unwrap_or_else(|| PathBuf::from("."))
 }
 
 impl Workbench {
@@ -655,6 +658,7 @@ impl Workbench {
         let name_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("Account name (e.g. Work)"));
         let model_prefs = models::Prefs::load(&db);
+        let chat_options = launch_chat::load(&db);
         let ssh_manual_hosts = db.list_ssh_hosts().unwrap_or_default();
         let term_search_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("Search the terminal output…"));
@@ -906,6 +910,8 @@ impl Workbench {
             approvals: HashMap::new(),
             grants: HashMap::new(),
             idle_choices: HashMap::new(),
+            chat_options,
+            new_chat_name: None,
             notice: String::new(),
             usage_card: false,
             chat_scroll,
@@ -1143,26 +1149,26 @@ impl Workbench {
         })
         .detach();
         this.sync_all_skills(window, cx);
-        // Developer aid: `CLAUDE_IDE_CHAT=<id>` opens that chat at startup.
+        // Developer aid: `SENNIT_CHAT=<id>` opens that chat at startup.
         #[cfg(debug_assertions)] // developer aid: compiled out of release builds
-        if let Some(id) = std::env::var("CLAUDE_IDE_CHAT")
+        if let Some(id) = std::env::var("SENNIT_CHAT")
             .ok()
             .and_then(|v| v.parse::<i64>().ok())
         {
             this.select_chat(id, window, cx);
             this.show_chat_pane();
         }
-        // Developer aid: `CLAUDE_IDE_SIDEBAR=git` (or `clone`) starts with the Source Control panel open.
+        // Developer aid: `SENNIT_SIDEBAR=git` (or `clone`) starts with the Source Control panel open.
         #[cfg(debug_assertions)] // developer aid: compiled out of release builds
-        match std::env::var("CLAUDE_IDE_SIDEBAR").as_deref() {
+        match std::env::var("SENNIT_SIDEBAR").as_deref() {
             Ok("git") => this.show_source_control(window, cx),
             Ok("clone") => this.scm_open_clone(window, cx),
             _ => {}
         }
-        // Developer aid: `CLAUDE_IDE_OPEN_DIR=/folder` opens its files one by one (like clicking
-        // through the tree), for timing with `CLAUDE_IDE_PROFILE=1`.
+        // Developer aid: `SENNIT_OPEN_DIR=/folder` opens its files one by one (like clicking
+        // through the tree), for timing with `SENNIT_PROFILE=1`.
         #[cfg(debug_assertions)] // developer aid: compiled out of release builds
-        if let Ok(dir) = std::env::var("CLAUDE_IDE_OPEN_DIR") {
+        if let Ok(dir) = std::env::var("SENNIT_OPEN_DIR") {
             let (mut files, _) = crate::workspace::list_files(std::path::Path::new(&dir), 400);
             files.retain(|p| {
                 matches!(
@@ -1174,7 +1180,7 @@ impl Workbench {
             eprintln!("[perf] series: {} files", files.len());
             cx.spawn_in(window, async move |this, cx| {
                 for f in files {
-                    let ms = std::env::var("CLAUDE_IDE_OPEN_INTERVAL_MS")
+                    let ms = std::env::var("SENNIT_OPEN_INTERVAL_MS")
                         .ok()
                         .and_then(|v| v.parse().ok())
                         .unwrap_or(400);
@@ -1195,9 +1201,9 @@ impl Workbench {
             })
             .detach();
         }
-        // Developer aid: `CLAUDE_IDE_OPEN=/path/to/file` opens a file at startup.
+        // Developer aid: `SENNIT_OPEN=/path/to/file` opens a file at startup.
         #[cfg(debug_assertions)] // developer aid: compiled out of release builds
-        if let Ok(spec) = std::env::var("CLAUDE_IDE_OPEN") {
+        if let Ok(spec) = std::env::var("SENNIT_OPEN") {
             let (path, line) = match spec.rsplit_once(':') {
                 Some((p, l)) if l.parse::<usize>().is_ok() => {
                     (p.to_string(), l.parse::<usize>().ok())
@@ -1218,7 +1224,7 @@ impl Workbench {
         }
         // Developer aids: install an extension folder / pick a theme without clicking.
         #[cfg(debug_assertions)] // developer aid: compiled out of release builds
-        if let Ok(dir) = std::env::var("CLAUDE_IDE_EXT_INSTALL") {
+        if let Ok(dir) = std::env::var("SENNIT_EXT_INSTALL") {
             let report = ::extensions::inspect_dir(std::path::Path::new(&dir));
             match report.package {
                 Some(pkg) => {
@@ -1231,11 +1237,11 @@ impl Workbench {
             }
         }
         #[cfg(debug_assertions)] // developer aid: compiled out of release builds
-        if let Ok(t) = std::env::var("CLAUDE_IDE_SETTINGS_TAB") {
+        if let Ok(t) = std::env::var("SENNIT_SETTINGS_TAB") {
             this.settings_tab = t.parse().unwrap_or(0);
         }
         #[cfg(debug_assertions)] // developer aid: compiled out of release builds
-        if let Ok(t) = std::env::var("CLAUDE_IDE_THEME") {
+        if let Ok(t) = std::env::var("SENNIT_THEME") {
             this.theme_choice = t;
             this.apply_theme_choice(cx);
         }
@@ -1252,7 +1258,7 @@ impl Workbench {
         this.start_recovery(window, cx);
         // Developer aids for screenshot checks: open the palette / run a search at startup.
         #[cfg(debug_assertions)] // developer aid: compiled out of release builds
-        match std::env::var("CLAUDE_IDE_SCREEN").as_deref() {
+        match std::env::var("SENNIT_SCREEN").as_deref() {
             Ok("skills") => this.screen = Screen::Skills,
             Ok("accounts") => this.screen = Screen::Accounts,
             Ok("hosts") => this.screen = Screen::Hosts,
@@ -1275,13 +1281,13 @@ impl Workbench {
             _ => {}
         }
         #[cfg(debug_assertions)] // developer aid: compiled out of release builds
-        if std::env::var_os("CLAUDE_IDE_TERMINAL").is_some() {
+        if std::env::var_os("SENNIT_TERMINAL").is_some() {
             this.toggle_terminal(window, cx);
-            // `CLAUDE_IDE_TERMINAL=split` also opens a second terminal beside it.
-            if std::env::var("CLAUDE_IDE_TERMINAL").as_deref() == Ok("split") {
+            // `SENNIT_TERMINAL=split` also opens a second terminal beside it.
+            if std::env::var("SENNIT_TERMINAL").as_deref() == Ok("split") {
                 this.toggle_terminal_split(window, cx);
             }
-            if let Ok(cmd) = std::env::var("CLAUDE_IDE_TERMINAL_RUN") {
+            if let Ok(cmd) = std::env::var("SENNIT_TERMINAL_RUN") {
                 cx.spawn_in(window, async move |this, cx| {
                     cx.background_executor()
                         .timer(std::time::Duration::from_millis(1500))
@@ -1297,11 +1303,11 @@ impl Workbench {
             }
         }
         #[cfg(debug_assertions)] // developer aid: compiled out of release builds
-        if std::env::var_os("CLAUDE_IDE_PALETTE").is_some() {
+        if std::env::var_os("SENNIT_PALETTE").is_some() {
             this.toggle_palette(window, cx);
         }
         #[cfg(debug_assertions)] // developer aid: compiled out of release builds
-        if let Ok(q) = std::env::var("CLAUDE_IDE_SEARCH") {
+        if let Ok(q) = std::env::var("SENNIT_SEARCH") {
             this.search_files_input
                 .update(cx, |s, cx| s.set_value(q, window, cx));
             this.focus_search(window, cx);
@@ -1325,10 +1331,10 @@ impl Render for Workbench {
         let _t = crate::perf::timer("render (whole workbench)", 4);
         self.sync_chat_log(cx);
         #[cfg(debug_assertions)]
-        if std::env::var_os("CLAUDE_IDE_PROFILE").is_some() {
+        if std::env::var_os("SENNIT_PROFILE").is_some() {
             // Time from this render to the start of the next frame: layout, paint and present.
             let t0 = std::time::Instant::now();
-            let min_ms: u128 = std::env::var("CLAUDE_IDE_FRAME_MS")
+            let min_ms: u128 = std::env::var("SENNIT_FRAME_MS")
                 .ok()
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(30);

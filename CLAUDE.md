@@ -21,7 +21,7 @@ Core constraint: **no API keys and no direct calls to vendor HTTP APIs.** All AI
 ## Workspace layout
 
 ```
-claude-ide/
+sennit/
   Cargo.toml            # workspace
   crates/
     store/              # SQLite schema, migrations, accounts + chat history. No UI, no process code.

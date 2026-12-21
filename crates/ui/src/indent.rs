@@ -326,7 +326,7 @@ mod tests {
 
     #[core::prelude::v1::test]
     fn closer_files_win_and_root_stops() {
-        let d = std::env::temp_dir().join(format!("claude-ide-test-ec-{}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("sennit-test-ec-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(d.join("proj/sub")).unwrap();
         std::fs::write(

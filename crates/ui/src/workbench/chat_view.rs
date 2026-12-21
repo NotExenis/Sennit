@@ -121,7 +121,7 @@ impl Workbench {
             ));
             let levels = super::models::efforts(p);
             if !levels.is_empty() {
-                let current = self.model_prefs.get(p).effort.clone();
+                let current = self.choice_for(self.current, p).effort;
                 let me = cx.entity().downgrade();
                 picker = picker.child(
                     Button::new("effort-picker")
@@ -368,6 +368,9 @@ impl Workbench {
         }
         if let Some(h) = self.usage_hint(now, cx) {
             foot = foot.child(h);
+        }
+        if let Some(o) = self.options_bar(cx) {
+            foot = foot.child(o);
         }
         if let Some(i) = self.idle_bar(now, cx) {
             foot = foot.child(i);

@@ -235,7 +235,7 @@ pub async fn save_bytes(path: &Path, text: &[u8]) -> io::Result<()> {
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let tmp = dir.join(format!(".{name}.claude-ide-tmp"));
+    let tmp = dir.join(format!(".{name}.sennit-tmp"));
     if let Err(e) = tokio::fs::write(&tmp, text).await {
         // A half-written temp file (a full disk) must not be left next to the file.
         let _ = tokio::fs::remove_file(&tmp).await;
@@ -532,7 +532,7 @@ mod tests {
     }
 
     fn tempdir(tag: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("claude-ide-test-{tag}-{}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("sennit-test-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
@@ -661,7 +661,7 @@ mod tests {
         let text = "one\r\ntwo\r\n";
         save_file(&f, text).await.unwrap();
         assert_eq!(load_file(&f).await.unwrap(), text);
-        assert!(!d.join(".a.txt.claude-ide-tmp").exists());
+        assert!(!d.join(".a.txt.sennit-tmp").exists());
         save_file(&f, "new").await.unwrap();
         assert_eq!(std::fs::read_to_string(&f).unwrap(), "new");
     }

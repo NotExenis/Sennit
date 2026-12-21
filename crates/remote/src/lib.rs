@@ -385,9 +385,9 @@ pub fn control_dir(data_dir: &Path) -> PathBuf {
         .unwrap_or(0);
     let mut candidates = vec![data_dir.join("ssh-control")];
     if let Some(rt) = std::env::var_os("XDG_RUNTIME_DIR") {
-        candidates.push(Path::new(&rt).join("claude-ide-ssh"));
+        candidates.push(Path::new(&rt).join("sennit-ssh"));
     }
-    candidates.push(PathBuf::from(format!("/tmp/cide-ssh-{uid}")));
+    candidates.push(PathBuf::from(format!("/tmp/sennit-ssh-{uid}")));
     let fits = |p: &PathBuf| p.as_os_str().len() <= MAX_CONTROL_DIR;
     let usable = candidates
         .iter()
@@ -486,7 +486,7 @@ Host *.internal !bad\n  User y\n";
         if Command::new("ssh").arg("-V").output().await.is_err() {
             return; // no ssh on this machine
         }
-        let dir = std::env::temp_dir().join("claude-ide-remote-test");
+        let dir = std::env::temp_dir().join("sennit-remote-test");
         let t = Target::parse("nobody@127.0.0.1:1").unwrap();
         assert!(matches!(check(&t, &dir).await, Check::Unreachable(_)));
     }
@@ -515,7 +515,7 @@ Host *.internal !bad\n  User y\n";
             return;
         }
         // Through control_dir: macOS temp folders are too long for a socket path.
-        let dir = control_dir(&std::env::temp_dir().join("claude-ide-remote-test-disc"));
+        let dir = control_dir(&std::env::temp_dir().join("sennit-remote-test-disc"));
         let _ = std::fs::create_dir_all(&dir);
         let t = Target::parse("nobody@127.0.0.1:1").unwrap();
         assert!(!is_connected(&t, &dir).await);
@@ -536,7 +536,7 @@ Host *.internal !bad\n  User y\n";
         );
         // A short data dir is used as is.
         // Short on every platform (macOS temp folders are long).
-        let short = PathBuf::from("/tmp/cide-cd");
+        let short = PathBuf::from("/tmp/sennit-cd");
         assert_eq!(control_dir(&short), short.join("ssh-control"));
         let _ = std::fs::remove_dir_all(&short);
     }

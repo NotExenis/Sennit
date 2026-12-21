@@ -11,7 +11,7 @@ fn runtime() -> &'static Runtime {
         tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
-            .thread_name("claude-ide-io")
+            .thread_name("sennit-io")
             .build()
             .expect("start tokio runtime")
     })

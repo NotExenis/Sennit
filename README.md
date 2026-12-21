@@ -21,8 +21,8 @@ history** across all of them, switching explicitly whenever you like.
 > - **macOS:** builds and has a download, but is **untested**: it has not been run yet.
 >
 > Details per feature are under [Platforms](#platforms).
-> The app was called `claude-ide` before; the release files and the data folder still use
-> that name.
+> The app was called `claude-ide` up to 0.1.12. Installs that already have its data folder keep
+> using it, so accounts stay signed in.
 
 ## See it in action
 
@@ -44,7 +44,16 @@ history** across all of them, switching explicitly whenever you like.
   open and are saved back in their own encoding. Search in files can match case, whole words or a
   regular expression, and skips what `.gitignore` lists. Each file keeps its own indentation
   (from `.editorconfig`, or as the file already has it). Unsaved edits come back after a crash.
-  Start it with `claude-ide folder` or `claude-ide file:line`, or use "Open with".
+  Start it with `sennit folder` or `sennit file:line`, or use "Open with".
+- **Start it like `claude`**: in a terminal, `sennit` opens the folder you are in, and takes
+  Claude Code's options and a first message, for example
+  `sennit --model sonnet --system-prompt-file review.md "review this branch"`. The options stay
+  with that chat. `-c` continues the last chat in the folder, `-r` opens an earlier one, and
+  `--account <name>` picks the account. Options that would skip the delete check
+  (`--dangerously-skip-permissions`) or only make sense in a terminal (`-p`) are refused with a
+  reason. See `sennit --help`. The packages and the Windows installer (a checkbox) put `sennit`
+  on your PATH; for the AppImage or the Mac app use Settings -> About -> "Install the sennit
+  command".
 - **AI chat**: streaming replies, tool-call cards, diffs and one-click revert of what the
   agent changed, several chats at once in tabs (each with its own account, draft and running
   reply), usage meters, retry on another account, and an account switch that replays a
@@ -131,17 +140,17 @@ updated through that package manager, not from inside the app.
 Or download from the [Releases](https://github.com/NotExenis/Sennit/releases) page (verify the
 file against `SHA256SUMS`; releases also carry GitHub build-provenance attestations):
 
-- **Linux**: `claude-ide-<version>-x86_64.AppImage`. `chmod +x` it and run it. For the icon in
-  your taskbar, run it once from the AppImage menu entry of your launcher or use
-  `packaging/linux/install-desktop.sh`. Delta updates are available with
+- **Linux**: `sennit-<version>-x86_64.AppImage` (`claude-ide-…` up to 0.1.12). `chmod +x` it
+  and run it. For the icon in your taskbar, run it once from the AppImage menu entry of your
+  launcher or use `packaging/linux/install-desktop.sh`. Delta updates are available with
   [AppImageUpdate](https://github.com/AppImage/AppImageUpdate) if you want them; nothing updates
   by itself.
-- **Windows** (**untested**, please report what breaks): `claude-ide-<version>-windows-x64-setup.exe`
+- **Windows** (**untested**, please report what breaks): `sennit-<version>-windows-x64-setup.exe`
   (installs for your user, no administrator rights). The builds are **not code-signed yet**, so
   Windows SmartScreen will warn ("unrecognized app"): choose *More info* -> *Run anyway*, or build from
-  source. A portable `claude-ide-<version>-windows-x64.zip` is attached as well.
+  source. A portable `sennit-<version>-windows-x64.zip` is attached as well.
 - **macOS** (**untested**, please report what breaks; macOS 11 or newer, Apple Silicon and Intel):
-  `claude-ide-<version>-macos-universal.dmg`. Open it and drag Sennit to Applications. The app is
+  `sennit-<version>-macos-universal.dmg`. Open it and drag Sennit to Applications. The app is
   **not signed with an Apple Developer ID or notarized yet**, so macOS blocks the first launch: open it
   once, then choose *System Settings -> Privacy & Security -> Open Anyway*.
 

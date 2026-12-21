@@ -1,8 +1,8 @@
 [package]
-name = "claude-ide-ext-sdk"
+name = "sennit-ext-sdk"
 version = "0.1.0"
 edition = "2021"
-description = "SDK for writing claude-ide extensions in Rust (compiled to WebAssembly)"
+description = "SDK for writing Sennit extensions in Rust (compiled to WebAssembly)"
 license = "MIT OR Apache-2.0"
 
 [dependencies]

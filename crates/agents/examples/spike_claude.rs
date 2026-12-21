@@ -18,6 +18,7 @@ async fn turn(dir: &str, prompt: &str, resume: Option<String>) -> Option<String>
             allow_shell: false,
             instructions: String::new(),
             mcp_config: None,
+            extra_args: Vec::new(),
             images: Vec::new(),
         })
         .expect("start");

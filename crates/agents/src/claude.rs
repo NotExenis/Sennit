@@ -282,7 +282,9 @@ impl AgentBackend for ClaudeBackend {
             "--include-partial-messages",
             "--verbose",
         ]);
-        if req.allow_edits {
+        let (appended, extra) = crate::options::split_appended(&req.extra_args);
+        let own_mode = extra.iter().any(|a| a.starts_with("--permission-mode="));
+        if req.allow_edits && !own_mode {
             cmd.args(["--permission-mode", "acceptEdits"]);
         }
         if let Some(id) = &req.resume {
@@ -292,8 +294,10 @@ impl AgentBackend for ClaudeBackend {
         // `=` form: text that starts with a dash is still taken as the value.
         cmd.arg(format!(
             "--append-system-prompt={}",
-            system_prompt(&req.instructions)
+            system_prompt(&req.instructions, &appended)
         ));
+        // Each is `--flag` or `--flag=value`, so none can swallow what follows.
+        cmd.args(&extra);
         // Removals are always asked about, even when every other command is allowed.
         let denied = crate::permissions::removal_rules_except(&req.approved_removals);
         if !denied.is_empty() {
@@ -363,14 +367,16 @@ fn replayed_text(v: &Value) -> Option<String> {
     (!texts.is_empty()).then(|| texts.join("\n"))
 }
 
-/// The extra system prompt: how to handle refusals, then the user's standing instructions.
-fn system_prompt(instructions: &str) -> String {
-    let own = instructions.trim();
-    if own.is_empty() {
-        crate::permissions::DENIAL_GUIDANCE.to_owned()
-    } else {
-        format!("{}\n\n{own}", crate::permissions::DENIAL_GUIDANCE)
-    }
+/// The extra system prompt: how to handle refusals, then the user's standing instructions, then
+/// what this chat was started with.
+fn system_prompt(instructions: &str, appended: &[&str]) -> String {
+    std::iter::once(crate::permissions::DENIAL_GUIDANCE)
+        .chain(std::iter::once(instructions))
+        .chain(appended.iter().copied())
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n\n")
 }
 
 /// Parses one stream-json line into zero or more events. Unknown or malformed
@@ -588,6 +594,7 @@ mod tests {
             allow_shell: false,
             instructions: String::new(),
             mcp_config: None,
+            extra_args: Vec::new(),
             images: Vec::new(),
         };
         assert!(model_args(&req(None, None)).is_empty());
@@ -601,8 +608,10 @@ mod tests {
     #[test]
     fn system_prompt_always_explains_refusals() {
         let guidance = crate::permissions::DENIAL_GUIDANCE;
-        assert_eq!(system_prompt("  "), guidance);
-        let both = system_prompt(" Use tabs. ");
+        assert_eq!(system_prompt("  ", &[]), guidance);
+        let all = system_prompt("Use tabs.", &["Be brief."]);
+        assert!(all.ends_with("\n\nUse tabs.\n\nBe brief."));
+        let both = system_prompt(" Use tabs. ", &[]);
         assert!(both.starts_with(guidance) && both.ends_with("\n\nUse tabs."));
     }
 

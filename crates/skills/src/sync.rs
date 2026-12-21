@@ -9,7 +9,9 @@ use std::fs;
 use std::io;
 use std::path::Path;
 
-const MARKER: &str = ".claude-ide-skill";
+const MARKER: &str = ".sennit-skill";
+/// The marker file from before the app was renamed; skills carrying it are ours too.
+const OLD_MARKER: &str = ".claude-ide-skill";
 const SKILL_FILE: &str = "SKILL.md";
 
 #[derive(Debug, Default, Clone, PartialEq)]
@@ -22,9 +24,11 @@ pub struct SyncReport {
 }
 
 fn read_marker(dir: &Path) -> Option<String> {
-    let text = fs::read_to_string(dir.join(MARKER)).ok()?;
+    let text = fs::read_to_string(dir.join(MARKER))
+        .or_else(|_| fs::read_to_string(dir.join(OLD_MARKER)))
+        .ok()?;
     let mut lines = text.lines();
-    if lines.next()? != "claude-ide-skill" {
+    if !matches!(lines.next()?, "sennit-skill" | "claude-ide-skill") {
         return None;
     }
     lines
@@ -33,14 +37,11 @@ fn read_marker(dir: &Path) -> Option<String> {
 }
 
 fn write_marker(dir: &Path, hash: &str) -> io::Result<()> {
-    write_atomic(
-        &dir.join(MARKER),
-        &format!("claude-ide-skill\nhash={hash}\n"),
-    )
+    write_atomic(&dir.join(MARKER), &format!("sennit-skill\nhash={hash}\n"))
 }
 
 fn write_atomic(path: &Path, text: &str) -> io::Result<()> {
-    let tmp = path.with_extension("tmp-claude-ide");
+    let tmp = path.with_extension("tmp-sennit");
     fs::write(&tmp, text)?;
     fs::rename(&tmp, path).inspect_err(|_| {
         let _ = fs::remove_file(&tmp);
@@ -68,7 +69,7 @@ pub fn sync_account(config_dir: &Path, wanted: &[&Skill]) -> io::Result<SyncRepo
             let Some(marker_hash) = read_marker(&dir) else {
                 report.skipped.push((
                     skill.name.clone(),
-                    "a skill with this name already exists (not installed by claude-ide)".into(),
+                    "a skill with this name already exists (not installed by Sennit)".into(),
                 ));
                 continue;
             };
@@ -126,8 +127,7 @@ mod tests {
     use std::path::PathBuf;
 
     fn tempdir(tag: &str) -> PathBuf {
-        let d =
-            std::env::temp_dir().join(format!("claude-ide-skills-{tag}-{}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("sennit-skills-{tag}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
         d
@@ -139,6 +139,25 @@ mod tests {
             Source::Bundled,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn skills_from_before_the_rename_are_still_ours() {
+        let d = tempdir("oldmark");
+        let skill = |text: &str| {
+            let md = format!("---\nname: a-skill\ndescription: d\n---\n{text}");
+            parse_skill(&md, Source::Bundled).unwrap()
+        };
+        let (one, two) = (skill("one"), skill("two"));
+        sync_account(&d, &[&one]).unwrap();
+        let dir = d.join("skills/a-skill");
+        let mark = fs::read_to_string(dir.join(MARKER)).unwrap();
+        fs::rename(dir.join(MARKER), dir.join(OLD_MARKER)).unwrap();
+        let old = mark.replace("sennit-skill", "claude-ide-skill");
+        fs::write(dir.join(OLD_MARKER), old).unwrap();
+        assert_eq!(sync_account(&d, &[&two]).unwrap().updated, ["a-skill"]);
+        assert_eq!(sync_account(&d, &[]).unwrap().removed, ["a-skill"]);
+        let _ = fs::remove_dir_all(&d);
     }
 
     #[test]

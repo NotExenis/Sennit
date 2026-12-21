@@ -20,7 +20,7 @@ app="$work/Sennit.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$out"
 
 # Same internal name as the Linux and Windows builds (see crates/ui/src/brand.rs).
-install -m 755 "$bin" "$app/Contents/MacOS/claude-ide"
+install -m 755 "$bin" "$app/Contents/MacOS/sennit"
 
 # Icon: an iconset from the exported PNGs (1024 is scaled up from 512).
 set_dir="$work/AppIcon.iconset"
@@ -54,7 +54,7 @@ stage="$work/dmg"
 mkdir -p "$stage"
 cp -R "$app" "$stage/"
 ln -s /Applications "$stage/Applications"
-dmg="$out/claude-ide-$version-macos-universal.dmg"
+dmg="$out/sennit-$version-macos-universal.dmg"
 rm -f "$dmg"
 hdiutil create -volname "Sennit $version" -srcfolder "$stage" -fs HFS+ -format UDZO -ov "$dmg" >/dev/null
 echo "$dmg"

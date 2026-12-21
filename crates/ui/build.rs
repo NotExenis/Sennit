@@ -33,10 +33,10 @@ BEGIN
     BLOCK "040904B0"
     BEGIN
       VALUE "FileDescription", "Native code editor with a built-in AI chat"
-      VALUE "ProductName", "claude-ide"
+      VALUE "ProductName", "Sennit"
       VALUE "FileVersion", "{version}"
       VALUE "ProductVersion", "{version}"
-      VALUE "OriginalFilename", "claude-ide.exe"
+      VALUE "OriginalFilename", "sennit.exe"
       VALUE "LegalCopyright", "MIT OR Apache-2.0"
     END
   END
