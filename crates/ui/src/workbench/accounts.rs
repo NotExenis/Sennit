@@ -78,12 +78,28 @@ impl Workbench {
                         .into_iter()
                         .flatten()
                         .any(|f| f >= 1.0);
+                    let now = crate::usage::now();
+                    let known = this
+                        .accounts
+                        .iter()
+                        .find(|r| r.account.id == id)
+                        .and_then(|r| r.usage.as_ref());
+                    let five_hour_resets_at = crate::usage::keep_reset(
+                        report.session_resets_at,
+                        known.and_then(|u| u.five_hour_resets_at),
+                        now,
+                    );
+                    let seven_day_resets_at = crate::usage::keep_reset(
+                        report.week_resets_at,
+                        known.and_then(|u| u.seven_day_resets_at),
+                        now,
+                    );
                     let rec = store::UsageRecord {
                         account_id: id,
                         five_hour,
                         seven_day,
-                        five_hour_resets_at: report.session_resets_at,
-                        seven_day_resets_at: report.week_resets_at,
+                        five_hour_resets_at,
+                        seven_day_resets_at,
                         status: if full { "rejected" } else { "allowed" }.into(),
                     };
                     let _ = this.db.set_usage(&rec);

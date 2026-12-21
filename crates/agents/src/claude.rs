@@ -91,6 +91,8 @@ fn parse_clock(s: &str) -> Option<(i8, i8)> {
 
 /// Turns the CLI's reset sentence ("Dec 18, 5pm (Europe/Amsterdam)", "4:30pm (UTC)",
 /// "Jan 2, 2027, 9am (…)") into unix seconds. Without a year the next matching date is used.
+/// The date and time may also be joined by "at" ("Dec 18 at 5pm"), which is how Apple's date
+/// formatting writes it, and any kind of space is accepted.
 /// Returns `None` for anything it does not recognise.
 pub fn parse_reset_time(text: &str, now: i64) -> Option<i64> {
     let (when, tz) = match text.split_once('(') {
@@ -102,6 +104,11 @@ pub fn parse_reset_time(text: &str, now: i64) -> Option<i64> {
         None => jiff::tz::TimeZone::system(),
     };
     let now_zoned = jiff::Timestamp::from_second(now).ok()?.to_zoned(tz.clone());
+    let when = when
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .replace(" at ", ", ");
     let parts: Vec<&str> = when
         .split(',')
         .map(str::trim)
@@ -739,6 +746,19 @@ mod tests {
             parse_reset_time("Dec 18, 9pm (Europe/Amsterdam)", now),
             Some(now + 32 * 3_600)
         );
+        // Apple's wording, and the narrow no-break space newer ICU versions put before "PM".
+        for text in [
+            "Dec 18 at 5pm (Europe/Amsterdam)",
+            "Dec 18 at 5:00\u{202f}PM (Europe/Amsterdam)",
+            "Dec 18, 2026 at 5pm (Europe/Amsterdam)",
+            "Dec 18, 5:00\u{a0}PM (Europe/Amsterdam)",
+        ] {
+            assert_eq!(
+                parse_reset_time(text, now),
+                Some(now + 28 * 3_600),
+                "{text}"
+            );
+        }
         // Only a clock time: today if still ahead, else tomorrow.
         assert_eq!(parse_reset_time("1pm (UTC)", now), Some(now + 3_600));
         assert_eq!(parse_reset_time("11am (UTC)", now), Some(now + 23 * 3_600));

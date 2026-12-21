@@ -40,6 +40,12 @@ fn window(fraction: Option<f64>, resets_at: Option<i64>, now: i64) -> Option<Win
     })
 }
 
+/// The reset time to store after asking the account again: the one it gave, or, when that could
+/// not be read, the one already known as long as it is still ahead (a window's end never moves).
+pub fn keep_reset(new: Option<i64>, known: Option<i64>, now: i64) -> Option<i64> {
+    new.or(known.filter(|t| *t > now))
+}
+
 /// True when a window the record knows a reset time for has reset since `asked` (unix seconds),
 /// so the stored numbers are out of date.
 pub fn reset_since(rec: &UsageRecord, asked: i64, now: i64) -> bool {
@@ -231,6 +237,14 @@ mod tests {
     }
 
     #[test]
+    fn an_unreadable_reset_time_keeps_the_known_one() {
+        assert_eq!(keep_reset(Some(2_000), Some(1_500), 1_000), Some(2_000));
+        assert_eq!(keep_reset(None, Some(1_500), 1_000), Some(1_500));
+        assert_eq!(keep_reset(None, Some(900), 1_000), None);
+        assert_eq!(keep_reset(None, None, 1_000), None);
+    }
+
+    #[core::prelude::v1::test]
     fn notices_resets_since_last_asked() {
         let r = rec(0.5, 0.5, 2_000, 9_000, "allowed");
         assert!(!reset_since(&r, 1_000, 1_500));
