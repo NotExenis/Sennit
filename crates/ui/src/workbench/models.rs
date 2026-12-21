@@ -3,7 +3,9 @@ use super::*;
 use crate::bridge;
 use crate::widgets;
 use agents::cursor::{self, Model};
-use agents::models::{is_valid_id, CLAUDE_EFFORTS, CLAUDE_MODELS, CODEX_EFFORTS, CODEX_MODELS};
+use agents::models::{
+    claude_model_name, is_valid_id, CLAUDE_EFFORTS, CLAUDE_MODELS, CODEX_EFFORTS, CODEX_MODELS,
+};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::Input;
 use store::Provider;
@@ -30,6 +32,10 @@ fn setting_key(p: Provider, what: &str) -> String {
         Provider::Codex => "codex",
     };
     format!("{name}_{what}")
+}
+
+fn default_model_key(account_id: i64) -> String {
+    format!("default_model_{account_id}")
 }
 
 /// Effort levels offered for a provider; empty when it has no effort setting.
@@ -116,7 +122,13 @@ pub(crate) fn matches_filter(m: &Model, filter: &str) -> bool {
 
 /// The picker rows for `p`: its models matching `filter`, and the typed text itself as a
 /// custom model id when it is a valid one not already listed.
-pub(crate) fn entries(p: Provider, cursor_models: &[Model], filter: &str) -> Vec<Entry> {
+/// `default` is the model the CLI's default was last seen to be.
+pub(crate) fn entries(
+    p: Provider,
+    cursor_models: &[Model],
+    default: Option<&str>,
+    filter: &str,
+) -> Vec<Entry> {
     let models: Vec<Model> = match p {
         Provider::Cursor => cursor_models.to_vec(),
         _ => std::iter::once(("", "Default"))
@@ -135,7 +147,7 @@ pub(crate) fn entries(p: Provider, cursor_models: &[Model], filter: &str) -> Vec
             pick: (!m.id.is_empty() && m.id != "auto").then(|| m.id.clone()),
             label: m.label.clone(),
             detail: if m.id.is_empty() {
-                "CLI default".into()
+                default.map_or("CLI default".into(), |d| format!("now {d}"))
             } else {
                 m.id.clone()
             },
@@ -157,7 +169,10 @@ impl Workbench {
     pub(crate) fn model_label(&self, p: Provider) -> String {
         match &self.model_prefs.get(p).model {
             None if p == Provider::Cursor => "Auto".to_string(),
-            None => "Default".to_string(),
+            None => match self.default_model() {
+                Some(name) => format!("Default ({name})"),
+                None => "Default".to_string(),
+            },
             Some(id) => self
                 .cursor_models
                 .iter()
@@ -171,6 +186,26 @@ impl Workbench {
                         .map(|(_, l)| l.to_string())
                 })
                 .unwrap_or_else(|| id.clone()),
+        }
+    }
+
+    /// The model the selected Claude account ran on when it was last left on "Default". Which
+    /// one that is depends on the plan and the CLI, so it is only known after a reply.
+    fn default_model(&self) -> Option<String> {
+        let id = self.selected?;
+        let row = self.accounts.iter().find(|r| r.account.id == id)?;
+        if row.account.provider != Provider::Claude {
+            return None;
+        }
+        let model = self.db.get_setting(&default_model_key(id)).ok()??;
+        Some(claude_model_name(&model))
+    }
+
+    /// Remembers the model a turn runs on, if the choice was left to the CLI.
+    pub(crate) fn note_model(&self, account: &store::Account, model: &str) {
+        let left_to_cli = self.model_prefs.get(account.provider).model.is_none();
+        if account.provider == Provider::Claude && left_to_cli && is_valid_id(model) {
+            let _ = self.db.set_setting(&default_model_key(account.id), model);
         }
     }
 
@@ -263,7 +298,8 @@ impl Workbench {
             list = list.child(widgets::banner(self.model_error.clone(), theme.danger));
         }
         let current = self.model_prefs.get(p).model.clone();
-        for (i, e) in entries(p, &self.cursor_models, &filter)
+        let default = self.default_model();
+        for (i, e) in entries(p, &self.cursor_models, default.as_deref(), &filter)
             .into_iter()
             .enumerate()
         {
@@ -350,22 +386,25 @@ mod tests {
 
     #[core::prelude::v1::test]
     fn claude_entries_start_with_default_and_offer_custom_ids() {
-        let all = entries(Provider::Claude, &[], "");
+        let all = entries(Provider::Claude, &[], None, "");
         assert_eq!(all[0].pick, None);
         assert_eq!(all[0].label, "Default");
+        assert_eq!(all[0].detail, "CLI default");
+        let known = entries(Provider::Claude, &[], Some("Opus 5.5"), "");
+        assert_eq!(known[0].detail, "now Opus 5.5");
         assert!(all.iter().any(|e| e.pick.as_deref() == Some("opus")));
 
-        let typed = entries(Provider::Claude, &[], "claude-opus-5-5");
+        let typed = entries(Provider::Claude, &[], None, "claude-opus-5-5");
         assert_eq!(typed.len(), 1);
         assert_eq!(typed[0].pick.as_deref(), Some("claude-opus-5-5"));
 
         // A listed id is not offered twice, and invalid text is not offered at all.
-        let opus = entries(Provider::Claude, &[], "opus");
+        let opus = entries(Provider::Claude, &[], None, "opus");
         assert!(opus
             .iter()
             .any(|e| e.pick.as_deref() == Some("claude-opus-4-6")));
         assert!(!opus.iter().any(|e| e.label.starts_with("Use ")));
-        assert!(entries(Provider::Claude, &[], "--help").is_empty());
+        assert!(entries(Provider::Claude, &[], None, "--help").is_empty());
     }
 
     #[core::prelude::v1::test]
@@ -374,7 +413,7 @@ mod tests {
             id: "auto".into(),
             label: "Auto".into(),
         }];
-        let e = entries(Provider::Cursor, &list, "");
+        let e = entries(Provider::Cursor, &list, None, "");
         assert_eq!(e.len(), 1);
         assert_eq!(e[0].pick, None);
     }

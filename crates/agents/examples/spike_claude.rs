@@ -32,7 +32,9 @@ async fn turn(dir: &str, prompt: &str, resume: Option<String>) -> Option<String>
             | AgentEvent::Denied(_)
             | AgentEvent::InputUsed(_)
             | AgentEvent::ToolUse { .. }
-            | AgentEvent::ToolResult { .. } => {}
+            | AgentEvent::ToolResult { .. }
+            | AgentEvent::Model(_)
+            | AgentEvent::ContextSize(_) => {}
         }
     }
     session

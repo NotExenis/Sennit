@@ -90,6 +90,10 @@ pub enum AgentEvent {
     Started {
         session_id: String,
     },
+    /// The model id this turn runs on, as the CLI reports it.
+    Model(String),
+    /// Tokens the conversation takes up now (what the model read for its latest step).
+    ContextSize(u64),
     TextDelta(String),
     Usage(Usage),
     /// The agent started using a tool (`summary` is e.g. a file path or command).

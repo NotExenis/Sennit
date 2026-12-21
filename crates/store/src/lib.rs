@@ -113,6 +113,15 @@ pub struct Message {
     pub account_name: Option<String>,
 }
 
+/// How a chat's CLI session was left, to tell what continuing it will cost.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SessionUse {
+    /// Unix seconds of the last reply.
+    pub used_at: i64,
+    /// Size of the conversation then, in tokens.
+    pub context_tokens: i64,
+}
+
 pub struct Db {
     conn: Connection,
 }
@@ -193,6 +202,16 @@ impl Db {
             self.conn.execute(
                 "ALTER TABLE chat_sessions ADD COLUMN cwd TEXT NOT NULL DEFAULT ''",
                 [],
+            )?;
+        }
+        let has_use = self
+            .conn
+            .prepare("SELECT 1 FROM pragma_table_info('chat_sessions') WHERE name = 'used_at'")?
+            .exists([])?;
+        if !has_use {
+            self.conn.execute_batch(
+                "ALTER TABLE chat_sessions ADD COLUMN used_at INTEGER;
+                 ALTER TABLE chat_sessions ADD COLUMN context_tokens INTEGER;",
             )?;
         }
         let has_account = self
@@ -452,6 +471,50 @@ impl Db {
             Some(r) => Some(r.get(0)?),
             None => None,
         })
+    }
+
+    /// Records when a chat's session was last used and how large it was. Does nothing if the
+    /// chat has no session on this account.
+    pub fn set_session_use(&self, chat_id: i64, account_id: i64, state: SessionUse) -> Result<()> {
+        self.conn.execute(
+            "UPDATE chat_sessions SET used_at = ?3, context_tokens = ?4
+             WHERE chat_id = ?1 AND account_id = ?2",
+            params![chat_id, account_id, state.used_at, state.context_tokens],
+        )?;
+        Ok(())
+    }
+
+    /// How the session `get_session` would return was left; `None` if there is none, or if
+    /// that was never recorded.
+    pub fn session_use(
+        &self,
+        chat_id: i64,
+        account_id: i64,
+        cwd: &str,
+    ) -> Result<Option<SessionUse>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT used_at, context_tokens FROM chat_sessions
+             WHERE chat_id = ?1 AND account_id = ?2 AND cwd = ?3
+               AND used_at IS NOT NULL AND context_tokens IS NOT NULL",
+        )?;
+        let mut rows = stmt.query(params![chat_id, account_id, cwd])?;
+        Ok(match rows.next()? {
+            Some(r) => Some(SessionUse {
+                used_at: r.get(0)?,
+                context_tokens: r.get(1)?,
+            }),
+            None => None,
+        })
+    }
+
+    /// Forgets the chat's CLI session on this account, so its next turn starts a fresh one
+    /// from our history.
+    pub fn forget_session(&self, chat_id: i64, account_id: i64) -> Result<()> {
+        self.conn.execute(
+            "DELETE FROM chat_sessions WHERE chat_id = ?1 AND account_id = ?2",
+            params![chat_id, account_id],
+        )?;
+        Ok(())
     }
 
     pub fn set_usage(&self, u: &UsageRecord) -> Result<()> {
@@ -722,6 +785,26 @@ mod tests {
     }
 
     #[test]
+    fn session_use_is_recorded_and_forgotten() {
+        let db = Db::open_in_memory().unwrap();
+        let a = db.add_account("a", Provider::Claude, "/x/1").unwrap();
+        let chat = db.create_chat("t").unwrap();
+        let used = SessionUse {
+            used_at: 100,
+            context_tokens: 120_000,
+        };
+        db.set_session_use(chat.id, a.id, used).unwrap();
+        assert_eq!(db.session_use(chat.id, a.id, "/w").unwrap(), None);
+        db.set_session(chat.id, a.id, "s1", "/w").unwrap();
+        assert_eq!(db.session_use(chat.id, a.id, "/w").unwrap(), None);
+        db.set_session_use(chat.id, a.id, used).unwrap();
+        assert_eq!(db.session_use(chat.id, a.id, "/w").unwrap(), Some(used));
+        assert_eq!(db.session_use(chat.id, a.id, "/other").unwrap(), None);
+        db.forget_session(chat.id, a.id).unwrap();
+        assert_eq!(db.get_session(chat.id, a.id, "/w").unwrap(), None);
+    }
+
+    #[test]
     fn skill_toggles_per_account() {
         let db = Db::open_in_memory().unwrap();
         let a = db.add_account("a", Provider::Claude, "/x/1").unwrap();
@@ -771,6 +854,7 @@ mod tests {
             db.get_session(chat.id, a.id, "/w").unwrap().as_deref(),
             Some("s")
         );
+        assert_eq!(db.session_use(chat.id, a.id, "/w").unwrap(), None);
     }
 
     #[test]

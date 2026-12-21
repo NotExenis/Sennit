@@ -34,6 +34,7 @@ mod files;
 mod fs_ops;
 mod gutter;
 mod hosts;
+mod idle;
 mod image_tab;
 mod keys_view;
 mod mcp_view;
@@ -292,6 +293,8 @@ pub struct ActiveRun {
     pub denied: Vec<agents::Denial>,
     /// Sends messages into the turn, when the CLI takes them (Claude).
     pub input: Option<agents::RunInput>,
+    /// Size of the conversation after the agent's latest step, when the CLI reports it.
+    pub context_tokens: Option<u64>,
     /// Messages sent into the turn that the agent has not read yet.
     pub steered: Vec<Queued>,
     pub _task: Task<()>,
@@ -343,6 +346,8 @@ pub struct Workbench {
     pub(crate) approvals: HashMap<i64, PendingApproval>,
     /// What the user just allowed, applied to that chat's next turn only.
     pub(crate) grants: HashMap<i64, Grants>,
+    /// What the user chose for chats left idle, until their next message.
+    pub(crate) idle_choices: HashMap<i64, idle::Choice>,
     pub(crate) notice: String,
     /// The `/usage` card is open above the composer.
     pub(crate) usage_card: bool,
@@ -900,6 +905,7 @@ impl Workbench {
             runs: HashMap::new(),
             approvals: HashMap::new(),
             grants: HashMap::new(),
+            idle_choices: HashMap::new(),
             notice: String::new(),
             usage_card: false,
             chat_scroll,

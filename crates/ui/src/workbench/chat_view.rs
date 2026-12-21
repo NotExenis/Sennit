@@ -369,6 +369,9 @@ impl Workbench {
         if let Some(h) = self.usage_hint(now, cx) {
             foot = foot.child(h);
         }
+        if let Some(i) = self.idle_bar(now, cx) {
+            foot = foot.child(i);
+        }
         if let Some(u) = self.usage_card_view(now, cx) {
             foot = foot.child(u);
         }

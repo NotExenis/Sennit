@@ -7,7 +7,9 @@
    isolated config directory (`CLAUDE_CONFIG_DIR` for Claude, `CODEX_HOME` for OpenAI Codex).
 2. **The app owns the history.** SQLite is the source of truth for chats. A CLI's own session id is
    metadata for resuming on the same account only. Switching account starts a fresh CLI session
-   seeded with a condensed transcript from our database.
+   seeded with a condensed transcript from our database. The same happens when the user picks a
+   fresh start for a chat left idle past Claude's one-hour prompt cache (`workbench/idle.rs`);
+   `chat_sessions` keeps each session's last use and size for that. It is never done unasked.
 3. **Provider abstraction.** Everything provider-specific sits behind `AgentBackend` in `agents`,
    which emits a provider-neutral `AgentEvent` stream. The UI sees only events.
 4. **CLI output is unstable.** Parsers are defensive (unknown events are ignored), isolated per

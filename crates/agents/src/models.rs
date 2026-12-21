@@ -50,6 +50,17 @@ pub const CLAUDE_EFFORTS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
 /// varies; the CLI reports an unsupported one as an error.
 pub const CODEX_EFFORTS: &[&str] = &["low", "medium", "high", "xhigh", "max", "ultra"];
 
+/// A readable name for a Claude model id the CLI reported ("claude-opus-5-5" is "Opus 5.5").
+/// Ids that are not in the list are returned as they are.
+pub fn claude_model_name(id: &str) -> String {
+    // The CLI marks the long-context variant as `<id>[1m]`.
+    let base = id.split('[').next().unwrap_or(id);
+    CLAUDE_MODELS
+        .iter()
+        .find(|(m, _)| *m == base)
+        .map_or_else(|| id.to_owned(), |(_, label)| (*label).to_owned())
+}
+
 /// Whether `id` is safe to pass to a CLI as a model id or effort level: short, no
 /// whitespace or quotes, and not starting with a dash (so it can never be read as a flag).
 pub fn is_valid_id(id: &str) -> bool {
@@ -88,6 +99,13 @@ mod tests {
         ] {
             assert!(!is_valid_id(id), "{id:?}");
         }
+    }
+
+    #[test]
+    fn names_reported_models() {
+        assert_eq!(claude_model_name("claude-opus-5-5"), "Opus 5.5");
+        assert_eq!(claude_model_name("claude-opus-5-5[1m]"), "Opus 5.5");
+        assert_eq!(claude_model_name("claude-new-9"), "claude-new-9");
     }
 
     #[test]

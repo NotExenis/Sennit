@@ -384,6 +384,7 @@ pub fn parse_line(line: &str) -> Vec<AgentEvent> {
         Some("system") if v["subtype"] == "init" => str_of(&v["session_id"])
             .map(|session_id| AgentEvent::Started { session_id })
             .into_iter()
+            .chain(str_of(&v["model"]).map(AgentEvent::Model))
             .collect(),
         Some("stream_event") => {
             let e = &v["event"];
@@ -409,20 +410,22 @@ pub fn parse_line(line: &str) -> Vec<AgentEvent> {
                 status: str_of(&info["status"]).unwrap_or_default(),
             })]
         }
-        Some("assistant") => v["message"]["content"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|b| b["type"] == "tool_use")
-            .filter_map(|b| {
-                let name = str_of(&b["name"])?;
-                Some(AgentEvent::ToolUse {
-                    id: str_of(&b["id"])?,
-                    summary: tool_summary(&name, &b["input"]),
-                    name,
-                })
-            })
-            .collect(),
+        Some("assistant") => {
+            let tools = v["message"]["content"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|b| b["type"] == "tool_use")
+                .filter_map(|b| {
+                    let name = str_of(&b["name"])?;
+                    Some(AgentEvent::ToolUse {
+                        id: str_of(&b["id"])?,
+                        summary: tool_summary(&name, &b["input"]),
+                        name,
+                    })
+                });
+            context_size(&v).into_iter().chain(tools).collect()
+        }
         Some("user") if replayed_text(&v).is_some() => replayed_text(&v)
             .map(AgentEvent::InputUsed)
             .into_iter()
@@ -466,6 +469,24 @@ pub fn parse_line(line: &str) -> Vec<AgentEvent> {
         }
         _ => vec![],
     }
+}
+
+/// The size of the main conversation after one of its steps. Subagents have a conversation of
+/// their own, so their steps say nothing about it.
+fn context_size(v: &Value) -> Option<AgentEvent> {
+    if v["parent_tool_use_id"].is_string() {
+        return None;
+    }
+    let usage = &v["message"]["usage"];
+    let total: u64 = [
+        "input_tokens",
+        "cache_creation_input_tokens",
+        "cache_read_input_tokens",
+    ]
+    .iter()
+    .filter_map(|k| usage[*k].as_u64())
+    .sum();
+    (total > 0).then_some(AgentEvent::ContextSize(total))
 }
 
 /// One short line describing a tool call, for the chat's tool cards.
@@ -583,6 +604,28 @@ mod tests {
         assert_eq!(system_prompt("  "), guidance);
         let both = system_prompt(" Use tabs. ");
         assert!(both.starts_with(guidance) && both.ends_with("\n\nUse tabs."));
+    }
+
+    #[test]
+    fn reads_the_model_and_the_size_of_the_main_conversation() {
+        let init =
+            r#"{"type":"system","subtype":"init","session_id":"s","model":"claude-haiku-5-5"}"#;
+        assert_eq!(
+            parse_line(init),
+            [
+                AgentEvent::Started {
+                    session_id: "s".into()
+                },
+                AgentEvent::Model("claude-haiku-5-5".into())
+            ]
+        );
+        let step = |parent: &str| {
+            format!(
+                r#"{{"type":"assistant","parent_tool_use_id":{parent},"message":{{"content":[],"usage":{{"input_tokens":2,"cache_creation_input_tokens":3146,"cache_read_input_tokens":649,"output_tokens":4}}}}}}"#
+            )
+        };
+        assert_eq!(parse_line(&step("null")), [AgentEvent::ContextSize(3797)]);
+        assert!(parse_line(&step("\"toolu_1\"")).is_empty());
     }
 
     #[test]

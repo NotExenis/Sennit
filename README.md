@@ -53,6 +53,8 @@ history** across all of them, switching explicitly whenever you like.
   image into the chat and Claude or OpenAI sees it. Edit and resend an earlier message,
   regenerate the last reply, copy any code block, and type `@` to attach a project file.
   Messages written while a reply is running are queued, or sent right away with Ctrl+Enter.
+  When you come back to a long Claude chat after an hour or more, it tells you how much would be
+  read again and offers a fresh start from a summary.
   A command allow-list controls what
   the agent may run. MCP servers (command or HTTP) added in Settings are offered to Claude on
   every account.

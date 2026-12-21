@@ -33,6 +33,7 @@ impl Workbench {
         self.parked.remove(&Some(id));
         self.approvals.remove(&id);
         self.grants.remove(&id);
+        self.idle_choices.remove(&id);
         self.changes.remove(&id);
         self.unread.remove(&id);
         let _ = self.db.delete_chat(id);
@@ -402,6 +403,7 @@ impl Workbench {
             self.db.messages(chat_id).unwrap_or_default()
         };
         self.note_if_switched(chat_id, &prior, &account);
+        self.apply_idle_choice(chat_id, &prior, &account);
         let text = with_attachments(&text, files);
         match self.db.add_message(chat_id, Role::User, &text, None) {
             Ok(m) => self.show_message(m),
@@ -470,7 +472,7 @@ impl Workbench {
     }
 
     /// Adds a stored message to the log, if its chat is the one on screen.
-    fn show_message(&mut self, m: ChatMessage) {
+    pub(crate) fn show_message(&mut self, m: ChatMessage) {
         if self.current == Some(m.chat_id) {
             self.messages.push(m);
         }
@@ -494,13 +496,8 @@ impl Workbench {
         // Resume the CLI session only if this account gave the last reply, so no
         // turns from another account are missing. Otherwise replay a condensed
         // transcript of our own history into a fresh session.
-        let continues_here = prior
-            .iter()
-            .rev()
-            .find(|m| !matches!(m.role, Role::Note | Role::Tool))
-            .is_some_and(|m| m.role == Role::Assistant && m.account_id == Some(account.id));
         let cwd = self.agent_cwd();
-        let resume = if continues_here {
+        let resume = if continues_on(&prior, account.id) {
             self.db
                 .get_session(chat_id, account.id, &cwd.to_string_lossy())
                 .ok()
@@ -612,6 +609,7 @@ impl Workbench {
                 tools: Vec::new(),
                 denied: Vec::new(),
                 input: None,
+                context_tokens: None,
                 steered: Vec::new(),
                 _task: task,
             },
@@ -698,6 +696,7 @@ impl Workbench {
 
     fn stop_chat(&mut self, chat_id: i64, cx: &mut Context<Self>) {
         if let Some(run) = self.runs.remove(&chat_id) {
+            self.record_session_use(chat_id, &run);
             self.requeue_unread(run.steered);
             self.save_tools(chat_id, &run.tools);
             if !run.buf.is_empty() {
@@ -768,6 +767,11 @@ impl Workbench {
         };
         match ev {
             AgentEvent::Started { session_id } => run.session_id = Some(session_id),
+            AgentEvent::Model(id) => {
+                let account = run.account.clone();
+                self.note_model(&account, &id);
+            }
+            AgentEvent::ContextSize(n) => run.context_tokens = Some(n),
             AgentEvent::TextDelta(t) => {
                 let after_tool = run.tools.last().is_some_and(|c| c.at == run.buf.len());
                 push_reply_text(&mut run.buf, after_tool, &t);
@@ -853,6 +857,7 @@ impl Workbench {
                 self.refresh_usage(Some(run.account.id), window, cx);
                 self.save_tools(chat_id, &run.tools);
                 if is_error {
+                    self.record_session_use(chat_id, &run);
                     self.save_partial(chat_id, &run.account, &run.buf, cx);
                     let msg = if text.is_empty() {
                         "The assistant reported an error.".into()
@@ -866,12 +871,13 @@ impl Workbench {
                     let content = if run.buf.trim().is_empty() {
                         text
                     } else {
-                        run.buf
+                        std::mem::take(&mut run.buf)
                     };
                     self.save_assistant(chat_id, &run.account, &content, cx);
-                    if let Some(sid) = session_id.or(run.session_id) {
+                    if let Some(sid) = session_id.or(run.session_id.take()) {
                         let cwd = run.cwd.to_string_lossy();
                         let _ = self.db.set_session(chat_id, run.account.id, &sid, &cwd);
+                        self.record_session_use(chat_id, &run);
                         if !run.denied.is_empty() && run.account.provider == Provider::Claude {
                             let approval = super::PendingApproval {
                                 account: run.account.clone(),
@@ -888,6 +894,7 @@ impl Workbench {
             }
             AgentEvent::Error(e) => {
                 if let Some(run) = self.runs.remove(&chat_id) {
+                    self.record_session_use(chat_id, &run);
                     self.requeue_unread(run.steered);
                     self.save_tools(chat_id, &run.tools);
                     self.save_partial(chat_id, &run.account, &run.buf, cx);
@@ -1133,6 +1140,14 @@ pub(crate) fn put_first(queue: &mut Vec<Queued>, first: Vec<Queued>) {
 
 /// Ends a reply that an error cut short (it still counts as unanswered).
 const CUT_SHORT: &str = "\n\n[stopped by an error]";
+
+/// Whether `account_id` gave the last reply, so its CLI session has the whole conversation.
+pub(crate) fn continues_on(msgs: &[ChatMessage], account_id: i64) -> bool {
+    msgs.iter()
+        .rev()
+        .find(|m| !matches!(m.role, Role::Note | Role::Tool))
+        .is_some_and(|m| m.role == Role::Assistant && m.account_id == Some(account_id))
+}
 
 /// The last user message, if nothing answered it: after it come only tool cards, notes, or
 /// a reply an error cut short.
