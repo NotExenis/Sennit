@@ -62,6 +62,19 @@ four times a second, unless it shows a folder on a server); without an answer in
 opens the files itself. A folder, a chat, or no arguments always starts a separate window. macOS sends
 files through `on_open_urls` instead.
 
+Attempts (`ui/attempts.rs` for git, UI-free; `ui/workbench/attempts_view.rs` for the page;
+tables `attempt_groups` and `attempts`): the open folder's repository is snapshotted into a commit
+with a temporary index (`add -A` respects `.gitignore`; the user's index, branch and HEAD are left
+alone), pinned under `refs/sennit/attempts/<group>`, and checked out once per account as a
+detached worktree in `<data>/attempts/<group>/<n>`. Each attempt is an ordinary chat whose turns
+run in its worktree (`Workbench::attempt_dir_for`, used by `start_turn`). When a turn ends without
+a pending approval, the copy is diffed against the snapshot (again with a temporary index, so
+the agent's own commits and new files count) and the check command runs there through the system
+shell with `CI=1`, in its own process group, stopped after 20 minutes. Keeping one applies its
+binary patch to the user's folder with `git apply` after `--check`; if their files changed in the
+same places it refuses and changes nothing. Keeping or discarding removes every worktree, the
+pin and the group's folder; the chats stay in the history. Local folders only.
+
 Starting like `claude` (`agents::options`, `ui/launch.rs`, `ui/workbench/launch_chat.rs`,
 `ui/terminal_command.rs`): every option is looked up in one table that passes it on (paths made
 absolute), ignores it, or refuses it with a reason (`--dangerously-skip-permissions`, `-p`, ...);

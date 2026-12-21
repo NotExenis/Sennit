@@ -336,7 +336,7 @@ impl Workbench {
     /// Starts a turn for a new user message in `chat` (`None`: the new chat on screen), which
     /// may be in the background. False (with a notice) if it could not be sent; nothing is
     /// stored then.
-    fn dispatch(
+    pub(crate) fn dispatch(
         &mut self,
         chat: Option<i64>,
         text: String,
@@ -496,14 +496,16 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         // On a remote folder the CLI works inside an sshfs mount of it.
-        if self.remote.is_some() && self.current_mount().is_none() {
+        let attempt_dir = self.attempt_dir_for(chat_id);
+        if self.remote.is_some() && self.current_mount().is_none() && attempt_dir.is_none() {
             self.mount_then(chat_id, text, account, prior, window, cx);
             return;
         }
         // Resume the CLI session only if this account gave the last reply, so no
         // turns from another account are missing. Otherwise replay a condensed
         // transcript of our own history into a fresh session.
-        let cwd = self.agent_cwd();
+        // An attempt's chat works in its own copy of the project.
+        let cwd = attempt_dir.unwrap_or_else(|| self.agent_cwd());
         let resume = if continues_on(&prior, account.id) {
             self.db
                 .get_session(chat_id, account.id, &cwd.to_string_lossy())
@@ -703,7 +705,7 @@ impl Workbench {
         }
     }
 
-    fn stop_chat(&mut self, chat_id: i64, cx: &mut Context<Self>) {
+    pub(crate) fn stop_chat(&mut self, chat_id: i64, cx: &mut Context<Self>) {
         if let Some(run) = self.runs.remove(&chat_id) {
             self.record_session_use(chat_id, &run);
             self.requeue_unread(run.steered);
@@ -900,6 +902,7 @@ impl Workbench {
                         self.send_next_queued(chat_id, window, cx);
                     }
                 }
+                self.attempt_turn_ended(chat_id, window, cx);
             }
             AgentEvent::Error(e) => {
                 if let Some(run) = self.runs.remove(&chat_id) {
@@ -912,6 +915,7 @@ impl Workbench {
                     self.unread.insert(chat_id);
                 }
                 self.chat_notice(chat_id, e);
+                self.attempt_turn_ended(chat_id, window, cx);
             }
         }
         if follow {

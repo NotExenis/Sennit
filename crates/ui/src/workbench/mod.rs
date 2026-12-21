@@ -9,6 +9,7 @@ use std::path::PathBuf;
 use store::{Account, Chat, Db, Message as ChatMessage, UsageRecord};
 
 mod accounts;
+mod attempts_view;
 mod change_preview;
 mod chat;
 mod chat_extras;
@@ -123,6 +124,7 @@ actions!(
         ShowHosts,
         ShowSettings,
         ShowExtensions,
+        ShowAttempts,
         PickExtCommand,
         DisconnectRemote,
         ToggleTerminal,
@@ -153,6 +155,7 @@ pub enum Screen {
     Hosts,
     Settings,
     Extensions,
+    Attempts,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -351,6 +354,8 @@ pub struct Workbench {
     pub(crate) idle_choices: HashMap<i64, idle::Choice>,
     /// Options chats were started with from a terminal.
     pub(crate) chat_options: launch_chat::PerChat,
+    /// Tasks given to several accounts at once (the Attempts page).
+    pub(crate) attempts: attempts_view::Attempts,
     /// Title for the new chat, when one was given on the command line.
     pub(crate) new_chat_name: Option<String>,
     pub(crate) notice: String,
@@ -659,6 +664,7 @@ impl Workbench {
             cx.new(|cx| InputState::new(window, cx).placeholder("Account name (e.g. Work)"));
         let model_prefs = models::Prefs::load(&db);
         let chat_options = launch_chat::load(&db);
+        let attempts = attempts_view::Attempts::new(&db, window, cx);
         let ssh_manual_hosts = db.list_ssh_hosts().unwrap_or_default();
         let term_search_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("Search the terminal output…"));
@@ -911,6 +917,7 @@ impl Workbench {
             grants: HashMap::new(),
             idle_choices: HashMap::new(),
             chat_options,
+            attempts,
             new_chat_name: None,
             notice: String::new(),
             usage_card: false,
@@ -1256,6 +1263,7 @@ impl Workbench {
             }
         }
         this.start_recovery(window, cx);
+        this.inspect_all_attempts(window, cx);
         // Developer aids for screenshot checks: open the palette / run a search at startup.
         #[cfg(debug_assertions)] // developer aid: compiled out of release builds
         match std::env::var("SENNIT_SCREEN").as_deref() {
@@ -1264,6 +1272,7 @@ impl Workbench {
             Ok("hosts") => this.screen = Screen::Hosts,
             Ok("settings") => this.screen = Screen::Settings,
             Ok("extensions") => this.screen = Screen::Extensions,
+            Ok("attempts") => this.open_attempts(window, cx),
             // Opens the remote folder dialog against a host that does not exist (layout check).
             Ok("rfdialog") => {
                 if let Ok(t) = remote::Target::alias("devbox") {
@@ -1355,6 +1364,7 @@ impl Render for Workbench {
             Screen::Hosts => self.view_hosts(window, cx).into_any_element(),
             Screen::Settings => self.view_settings(window, cx).into_any_element(),
             Screen::Extensions => self.view_extensions(cx).into_any_element(),
+            Screen::Attempts => self.view_attempts(cx).into_any_element(),
             Screen::Workbench => self.view_docked(chat_open, terminal_open, window, cx),
         };
 
@@ -1415,6 +1425,9 @@ impl Render for Workbench {
             .on_action(cx.listener(|this, _: &DisconnectRemote, window, cx| {
                 this.disconnect_remote(window, cx)
             }))
+            .on_action(
+                cx.listener(|this, _: &ShowAttempts, window, cx| this.open_attempts(window, cx)),
+            )
             .on_action(cx.listener(|this, _: &ShowExtensions, _w, cx| {
                 this.screen = Screen::Extensions;
                 cx.notify();

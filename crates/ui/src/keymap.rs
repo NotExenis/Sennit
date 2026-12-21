@@ -87,6 +87,14 @@ pub static COMMANDS: &[Command] = &[
         wb::ShowExtensions
     ),
     cmd!(
+        "attempts",
+        "Attempts: one task on several accounts",
+        "General",
+        "",
+        false,
+        wb::ShowAttempts
+    ),
+    cmd!(
         "ext_command",
         "Run extension command",
         "General",

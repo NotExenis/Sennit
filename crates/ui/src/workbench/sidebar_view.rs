@@ -41,6 +41,7 @@ impl Workbench {
         let hosts = self.screen == Screen::Hosts;
         let settings = self.screen == Screen::Settings;
         let exts = self.screen == Screen::Extensions;
+        let attempts = self.screen == Screen::Attempts;
 
         div()
             .w(px(RAIL_WIDTH))
@@ -92,6 +93,21 @@ impl Workbench {
                 chats,
                 &theme,
                 cx.listener(|this, _, _w, cx| this.rail_sidebar(SidebarMode::Chats, cx)),
+            ))
+            .child(rail_button(
+                "rail-attempts",
+                IconName::Columns2,
+                "Attempts: one task, several accounts",
+                attempts,
+                &theme,
+                cx.listener(|this, _, window, cx| {
+                    if this.screen == Screen::Attempts {
+                        this.screen = Screen::Workbench;
+                        cx.notify();
+                    } else {
+                        this.open_attempts(window, cx);
+                    }
+                }),
             ))
             .child(div().flex_1())
             .child(rail_button(

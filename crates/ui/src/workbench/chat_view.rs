@@ -352,6 +352,18 @@ impl Workbench {
                                 }
                             })),
                     )
+                    .child(
+                        icon_button(
+                            "attempt-from-chat",
+                            IconName::Columns2,
+                            "Try this on several accounts at once, each in its own copy",
+                        )
+                        .flex_none()
+                        .disabled(self.workspace.is_none() || self.remote.is_some())
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.new_attempt_form(window, cx)),
+                        ),
+                    )
                     .child(div().flex_1().min_w_0().child(picker))
                     .child(div().flex_none().child(action)),
             );

@@ -113,6 +113,37 @@ pub struct Message {
     pub account_name: Option<String>,
 }
 
+/// One task given to several accounts at once, each working in its own copy of the project.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AttemptGroup {
+    pub id: i64,
+    /// The open folder the task was started in.
+    pub folder: String,
+    /// The top of its git repository.
+    pub repo: String,
+    /// The commit every copy started from (the folder as it was, saved or not).
+    pub base: String,
+    pub prompt: String,
+    /// Shell command run in each copy when its agent is done; empty for none.
+    pub check: String,
+}
+
+/// One account's try at the task of an `AttemptGroup`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Attempt {
+    pub id: i64,
+    pub group_id: i64,
+    pub chat_id: Option<i64>,
+    /// A snapshot, so it survives removing the account.
+    pub account_name: String,
+    /// The copy of the repository it works in.
+    pub dir: String,
+    /// Result of the last check: passed, failed, or not run.
+    pub check_ok: Option<bool>,
+    /// The end of the check's output.
+    pub check_output: String,
+}
+
 /// How a chat's CLI session was left, to tell what continuing it will cost.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SessionUse {
@@ -185,6 +216,26 @@ impl Db {
                 account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
                 session_id TEXT NOT NULL,
                 PRIMARY KEY (chat_id, account_id)
+            );
+            CREATE TABLE IF NOT EXISTS attempt_groups (
+                id INTEGER PRIMARY KEY,
+                folder TEXT NOT NULL,
+                repo TEXT NOT NULL,
+                base TEXT NOT NULL,
+                prompt TEXT NOT NULL,
+                check_cmd TEXT NOT NULL DEFAULT '',
+                created_at INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+                closed INTEGER NOT NULL DEFAULT 0,
+                kept INTEGER
+            );
+            CREATE TABLE IF NOT EXISTS attempts (
+                id INTEGER PRIMARY KEY,
+                group_id INTEGER NOT NULL REFERENCES attempt_groups(id) ON DELETE CASCADE,
+                chat_id INTEGER REFERENCES chats(id) ON DELETE SET NULL,
+                account_name TEXT NOT NULL,
+                dir TEXT NOT NULL,
+                check_ok INTEGER,
+                check_output TEXT NOT NULL DEFAULT ''
             );",
         )?;
         let db = Self { conn };
@@ -380,6 +431,114 @@ impl Db {
         self.conn.execute(
             "UPDATE chats SET options = ?2 WHERE id = ?1",
             params![chat_id, options],
+        )?;
+        Ok(())
+    }
+
+    /// Starts a group of attempts.
+    pub fn create_attempt_group(
+        &self,
+        folder: &str,
+        repo: &str,
+        base: &str,
+        prompt: &str,
+        check: &str,
+    ) -> Result<AttemptGroup> {
+        self.conn.execute(
+            "INSERT INTO attempt_groups (folder, repo, base, prompt, check_cmd)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![folder, repo, base, prompt, check],
+        )?;
+        Ok(AttemptGroup {
+            id: self.conn.last_insert_rowid(),
+            folder: folder.into(),
+            repo: repo.into(),
+            base: base.into(),
+            prompt: prompt.into(),
+            check: check.into(),
+        })
+    }
+
+    /// Adds one account's attempt to a group.
+    pub fn add_attempt(
+        &self,
+        group_id: i64,
+        chat_id: i64,
+        account_name: &str,
+        dir: &str,
+    ) -> Result<Attempt> {
+        self.conn.execute(
+            "INSERT INTO attempts (group_id, chat_id, account_name, dir) VALUES (?1, ?2, ?3, ?4)",
+            params![group_id, chat_id, account_name, dir],
+        )?;
+        Ok(Attempt {
+            id: self.conn.last_insert_rowid(),
+            group_id,
+            chat_id: Some(chat_id),
+            account_name: account_name.into(),
+            dir: dir.into(),
+            check_ok: None,
+            check_output: String::new(),
+        })
+    }
+
+    /// Groups that were not kept or thrown away yet, oldest first, each with its attempts.
+    pub fn open_attempt_groups(&self) -> Result<Vec<(AttemptGroup, Vec<Attempt>)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, folder, repo, base, prompt, check_cmd FROM attempt_groups
+             WHERE closed = 0 ORDER BY id",
+        )?;
+        let groups = stmt
+            .query_map([], |r| {
+                Ok(AttemptGroup {
+                    id: r.get(0)?,
+                    folder: r.get(1)?,
+                    repo: r.get(2)?,
+                    base: r.get(3)?,
+                    prompt: r.get(4)?,
+                    check: r.get(5)?,
+                })
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        let mut stmt = self.conn.prepare(
+            "SELECT id, group_id, chat_id, account_name, dir, check_ok, check_output
+             FROM attempts WHERE group_id = ?1 ORDER BY id",
+        )?;
+        let mut out = Vec::new();
+        for g in groups {
+            let attempts = stmt
+                .query_map(params![g.id], |r| {
+                    Ok(Attempt {
+                        id: r.get(0)?,
+                        group_id: r.get(1)?,
+                        chat_id: r.get(2)?,
+                        account_name: r.get(3)?,
+                        dir: r.get(4)?,
+                        check_ok: r.get(5)?,
+                        check_output: r.get(6)?,
+                    })
+                })?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            out.push((g, attempts));
+        }
+        Ok(out)
+    }
+
+    /// Records the result of an attempt's check (`None`: not run).
+    pub fn set_attempt_check(&self, id: i64, ok: Option<bool>, output: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE attempts SET check_ok = ?2, check_output = ?3 WHERE id = ?1",
+            params![id, ok, output],
+        )?;
+        Ok(())
+    }
+
+    /// Ends a group, noting which attempt was kept (`None`: all were thrown away). Its chats
+    /// stay in the history.
+    pub fn close_attempt_group(&self, id: i64, kept: Option<i64>) -> Result<()> {
+        self.conn.execute(
+            "UPDATE attempt_groups SET closed = 1, kept = ?2 WHERE id = ?1",
+            params![id, kept],
         )?;
         Ok(())
     }
@@ -655,6 +814,33 @@ impl Db {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn attempt_groups_keep_their_attempts_until_closed() {
+        let db = Db::open_in_memory().unwrap();
+        let (c1, c2) = (db.create_chat("a").unwrap(), db.create_chat("b").unwrap());
+        let g = db
+            .create_attempt_group("/p/sub", "/p", "abc123", "fix it", "cargo test")
+            .unwrap();
+        let a1 = db.add_attempt(g.id, c1.id, "Work", "/d/1").unwrap();
+        let a2 = db.add_attempt(g.id, c2.id, "OpenAI", "/d/2").unwrap();
+        db.set_attempt_check(a2.id, Some(false), "1 failed")
+            .unwrap();
+        let open = db.open_attempt_groups().unwrap();
+        assert_eq!(open.len(), 1);
+        assert_eq!(open[0].0, g);
+        assert_eq!(open[0].1[0], a1);
+        assert_eq!(open[0].1[1].check_ok, Some(false));
+        assert_eq!(open[0].1[1].check_output, "1 failed");
+
+        // Deleting a chat leaves the attempt, without its chat.
+        db.delete_chat(c1.id).unwrap();
+        assert_eq!(db.open_attempt_groups().unwrap()[0].1[0].chat_id, None);
+
+        db.close_attempt_group(g.id, Some(a2.id)).unwrap();
+        assert!(db.open_attempt_groups().unwrap().is_empty());
+        assert_eq!(db.messages(c2.id).unwrap().len(), 0, "chats stay");
+    }
 
     #[test]
     fn truncating_a_chat_drops_later_messages_and_sessions() {

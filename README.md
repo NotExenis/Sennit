@@ -67,6 +67,13 @@ history** across all of them, switching explicitly whenever you like.
   A command allow-list controls what
   the agent may run. MCP servers (command or HTTP) added in Settings are offered to Claude on
   every account.
+- **Attempts: one task, several accounts**: give the same task to, say, Claude and OpenAI at
+  once. Each works in its own copy of your folder (a git worktree, made from the folder as it is,
+  unsaved changes included), so they can't get in each other's way or touch your files. When an
+  agent is done, Sennit runs your test command in its copy. A page shows each attempt's changed
+  files, line counts and test result side by side; "Keep this one" applies that attempt to your
+  folder and removes the copies. It says up front how many replies it will use, and you always
+  pick the accounts yourself. Needs a local git folder.
 - **Skills**: a built-in library of short, practical skills (languages, code review, tests,
   debugging...) installed into each account's own config, plus import from a folder or git.
 - **Remote work over SSH**: browse and edit files on a server, search it, open a terminal in

@@ -119,6 +119,11 @@ impl Workbench {
             item("Toggle agent edits", &["permission", "ai"], ToggleEdits),
             item("Accounts", &["login", "sign in", "claude"], ShowAccounts),
             item(
+                "Attempts: one task on several accounts",
+                &["compare", "race", "worktree", "parallel", "codex"],
+                ShowAttempts,
+            ),
+            item(
                 "Remote hosts (SSH)",
                 &["ssh", "server", "connect"],
                 ShowHosts,
