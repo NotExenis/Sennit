@@ -70,6 +70,7 @@ impl Workbench {
                 this.update(cx, |this, cx| {
                     this.usage_fetching.remove(&id);
                     let Ok(report) = res else { return };
+                    this.limit_resets.insert(id, report.limit_resets.clone());
                     let five_hour = report.session_percent.map(|p| p / 100.0);
                     let seven_day = report.week_percent.map(|p| p / 100.0);
                     // `/usage` is the account's own current answer: a status left over from an
@@ -141,6 +142,26 @@ impl Workbench {
             self.usage_minute = now / 60;
             cx.notify();
         }
+    }
+
+    /// Opens the account's CLI on its `/limit-reset` screen in a terminal tab: the CLI itself
+    /// lists the resets, asks which one and confirms (opening the usage card reads `/usage` again).
+    pub(crate) fn use_limit_reset(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(r) = self.accounts.iter().find(|r| r.account.id == id) else {
+            return;
+        };
+        let env = vec![(
+            "CLAUDE_CONFIG_DIR".to_string(),
+            r.account.dir.clone().into(),
+        )];
+        let title = format!("limit reset: {}", r.account.name);
+        self.run_in_terminal_with_env(
+            agents::claude::limit_reset_command(),
+            title,
+            env,
+            window,
+            cx,
+        );
     }
 
     pub(crate) fn set_status(&mut self, id: i64, ok: bool, cx: &mut Context<Self>) {

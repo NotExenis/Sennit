@@ -503,6 +503,8 @@ pub struct Workbench {
     pub(crate) usage_asked: HashMap<i64, i64>,
     /// Accounts whose usage is being read right now.
     pub(crate) usage_fetching: std::collections::HashSet<i64>,
+    /// Per Claude account, the `/usage` lines about limit resets it holds (from the last read).
+    pub(crate) limit_resets: HashMap<i64, Vec<String>>,
     /// The minute (unix seconds / 60) usage countdowns were last drawn for.
     pub(crate) usage_minute: i64,
     pub(crate) settings_inputs: HashMap<&'static str, settings_view::SettingInput>,
@@ -1017,6 +1019,7 @@ impl Workbench {
             update_status: Default::default(),
             usage_asked: HashMap::new(),
             usage_fetching: Default::default(),
+            limit_resets: HashMap::new(),
             usage_minute: 0,
             settings_inputs: HashMap::new(),
             settings_notice: String::new(),

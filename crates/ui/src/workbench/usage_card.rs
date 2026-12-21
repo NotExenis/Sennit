@@ -3,6 +3,7 @@ use super::{Status, Workbench};
 use crate::usage::{self, Severity, Window as Limit};
 use crate::widgets::{icon_button, section_label};
 use gpui_kit::assets::IconName;
+use gpui_kit::component::button::*;
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -76,6 +77,38 @@ impl Workbench {
                         .text_xs()
                         .text_color(theme.danger)
                         .child("Limit reached: new requests are refused until it resets."),
+                );
+            }
+            let resets = self
+                .limit_resets
+                .get(&r.account.id)
+                .filter(|l| !l.is_empty());
+            if let Some(lines) = resets {
+                let id = r.account.id;
+                block = block.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .children(lines.iter().map(|l| div().child(l.clone()))),
+                        )
+                        .child(
+                            Button::new(("use-limit-reset", id as usize))
+                                .xsmall()
+                                .label("Use a reset…")
+                                .tooltip("Opens the CLI's /limit-reset in a terminal: pick a reset and confirm there")
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.use_limit_reset(id, window, cx);
+                                })),
+                        ),
                 );
             }
             card = card.child(block);

@@ -148,6 +148,8 @@ pub struct SpawnOptions {
     pub command: Option<Vec<String>>,
     /// Lines of history to keep; `None` uses the default (5000).
     pub scrollback: Option<usize>,
+    /// Extra environment variables for the program.
+    pub env: Vec<(String, std::ffi::OsString)>,
 }
 
 /// Bytes for the program. A dedicated thread writes them, so a program that is not reading
@@ -236,6 +238,9 @@ impl Terminal {
         cmd.env("TERM", "xterm-256color");
         cmd.env("COLORTERM", "truecolor");
         cmd.env("TERM_PROGRAM", "sennit");
+        for (k, v) in &opts.env {
+            cmd.env(k, v);
+        }
         let child = pair.slave.spawn_command(cmd).map_err(io::Error::other)?;
         drop(pair.slave);
 
@@ -459,6 +464,7 @@ mod tests {
                 cwd: None,
                 command: Some(cmd.iter().map(|s| s.to_string()).collect()),
                 scrollback: None,
+                env: Vec::new(),
             },
             || {},
         )

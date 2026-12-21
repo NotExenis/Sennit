@@ -8,7 +8,7 @@ pub struct Model {
 }
 
 /// Claude models: first the Claude Code aliases, which follow the newest model of each
-/// family, then every model Anthropic lists as available (as of December 2026). Any other
+/// family, then every model Anthropic lists as available (as of late December 2026). Any other
 /// model id is accepted as well.
 pub const CLAUDE_MODELS: &[(&str, &str)] = &[
     ("fable", "Fable (latest)"),
@@ -18,6 +18,7 @@ pub const CLAUDE_MODELS: &[(&str, &str)] = &[
     ("claude-fable-5-2", "Fable 5.2"),
     ("claude-fable-5-1", "Fable 5.1"),
     ("claude-fable-5", "Fable 5"),
+    ("claude-opus-5-6", "Opus 5.6"),
     ("claude-opus-5-5", "Opus 5.5"),
     ("claude-opus-5", "Opus 5"),
     ("claude-opus-4-8", "Opus 4.8"),
@@ -103,6 +104,7 @@ mod tests {
 
     #[test]
     fn names_reported_models() {
+        assert_eq!(claude_model_name("claude-opus-5-6"), "Opus 5.6");
         assert_eq!(claude_model_name("claude-opus-5-5"), "Opus 5.5");
         assert_eq!(claude_model_name("claude-opus-5-5[1m]"), "Opus 5.5");
         assert_eq!(claude_model_name("claude-new-9"), "claude-new-9");

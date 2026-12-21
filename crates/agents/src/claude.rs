@@ -61,6 +61,10 @@ pub struct UsageReport {
     /// The same reset times as unix seconds, when the sentence could be read.
     pub session_resets_at: Option<i64>,
     pub week_resets_at: Option<i64>,
+    /// The CLI's lines about limit resets the account holds (used with `/limit-reset`), as
+    /// printed, for example "/limit-reset · 2 resets · first expires Jan 5". Empty when the
+    /// account has none or the CLI is too old to know them.
+    pub limit_resets: Vec<String>,
 }
 
 const MONTHS: [&str; 12] = [
@@ -161,6 +165,10 @@ pub fn parse_usage_text(text: &str) -> UsageReport {
     let mut r = UsageReport::default();
     for line in text.lines() {
         let line = line.trim();
+        if line.contains("/limit-reset") {
+            r.limit_resets.push(line.to_string());
+            continue;
+        }
         let slot = if line.starts_with("Current session:") {
             (&mut r.session_percent, &mut r.session_resets)
         } else if line.starts_with("Current week (all models):") {
@@ -180,6 +188,15 @@ pub fn parse_usage_text(text: &str) -> UsageReport {
             .filter(|t| !t.is_empty());
     }
     r
+}
+
+/// The command that opens the CLI on its `/limit-reset` screen, where the user picks a
+/// limit reset and confirms it (run it with `CLAUDE_CONFIG_DIR` set to the account's folder).
+pub fn limit_reset_command() -> Vec<String> {
+    vec![
+        crate::exe::program("claude").to_string_lossy().into_owned(),
+        "/limit-reset".into(),
+    ]
 }
 
 /// Asks the CLI for the account's current usage (`claude -p /usage`; costs no tokens).
@@ -778,6 +795,27 @@ mod tests {
         assert_eq!(
             parse_usage_text("Current session: 140% used").session_percent,
             None
+        );
+    }
+
+    #[test]
+    fn reads_the_newer_usage_layout_and_limit_resets() {
+        // CLI 2.1.348: elapsed time in the window, and lines for the limit resets held.
+        let text = "Current session: 66% used · 3h 52m of 5h · resets Dec 21, 11:20pm (Europe/Amsterdam)\nCurrent week (all models): 9% used · day 4 of 7 · resets Dec 25, 5pm (Europe/Amsterdam)\n/limit-reset · 2 resets · first expires Jan 5\n\nLast 24h · 324 requests · 11 sessions\n  65%  Start fresh when you switch tasks · run /clear\n";
+        let r = parse_usage_text(text);
+        assert_eq!(r.session_percent, Some(66.0));
+        assert_eq!(r.week_percent, Some(9.0));
+        assert_eq!(
+            r.session_resets.as_deref(),
+            Some("Dec 21, 11:20pm (Europe/Amsterdam)")
+        );
+        assert_eq!(
+            r.week_resets.as_deref(),
+            Some("Dec 25, 5pm (Europe/Amsterdam)")
+        );
+        assert_eq!(
+            r.limit_resets,
+            ["/limit-reset · 2 resets · first expires Jan 5"]
         );
     }
 

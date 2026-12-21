@@ -279,7 +279,7 @@ impl Workbench {
             r.terminal_command(dir.as_deref())
         });
         let host = self.remote.as_ref().map(|r| r.label());
-        self.start_terminal_with(command, host, window, cx);
+        self.start_terminal_with(command, host, Vec::new(), window, cx);
     }
 
     /// Like `start_terminal`, but runs `command` (program + args) instead of the shell.
@@ -287,6 +287,7 @@ impl Workbench {
         &mut self,
         command: Option<Vec<String>>,
         host: Option<String>,
+        env: Vec<(String, std::ffi::OsString)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -322,6 +323,7 @@ impl Workbench {
                 cwd,
                 command,
                 scrollback: Some(self.settings.int("terminal_scrollback") as usize),
+                env,
             },
             move || {
                 let _ = tx.send(());
@@ -380,8 +382,20 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.run_in_terminal_with_env(command, host, Vec::new(), window, cx);
+    }
+
+    /// `run_in_terminal` with extra environment variables for the command.
+    pub(crate) fn run_in_terminal_with_env(
+        &mut self,
+        command: Vec<String>,
+        host: String,
+        env: Vec<(String, std::ffi::OsString)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.park_active_terminal();
-        self.start_terminal_with(Some(command), Some(host), window, cx);
+        self.start_terminal_with(Some(command), Some(host), env, window, cx);
         self.show_terminal = self.terminal.is_some();
         self.focus_active_terminal(window, cx);
         cx.notify();
