@@ -66,6 +66,18 @@ permission, command allow-list, standing instructions) and starts the backend. E
 revert), usage. If the account differs from the last assistant reply, the prompt carries a
 transcript built by `agents::transcript` within a character budget.
 
+Messages written while a reply runs: Enter queues them (`Workbench::queued`, per chat, in
+memory); the next one of the open chat is sent when the reply finishes normally (not after an
+error, a stop, or while a refused command waits for an answer). Ctrl+Enter ("send now") hands
+it to the running turn: Claude runs with `--input-format=stream-json --replay-user-messages` and
+stdin left open (`process::spawn_cli_steerable`, `RunInput`), the CLI takes the message in at its
+next step and echoes it, which becomes `AgentEvent::InputUsed`. The UI then saves the reply so
+far, then the message, and keeps streaming into a new reply. A message that arrives as the turn
+ends makes the CLI start another turn; the run waits for it (up to 20 s) before `Done`. Messages
+never read go back to the front of the queue. Cursor and Codex cannot take input mid-turn, so
+"send now" stops the reply and sends the message. `/skill` messages always queue (the CLI
+echoes them expanded, so they cannot be matched).
+
 Attachments (files dragged onto the composer, or images pasted into it) are named in a closing
 note on the user message; the agent reads files itself. Pasted images are saved by
 `workbench/pasted.rs` into `<data>/pasted-images/` (scaled to at most 2000 px and 3.75 MB, PNG or

@@ -12,7 +12,7 @@ mod permissions;
 mod process;
 pub mod transcript;
 
-pub use backend::{AgentBackend, Run};
+pub use backend::{AgentBackend, Run, RunInput};
 pub use event::{AgentEvent, FileChange, Hunk, RunRequest, Usage};
 pub use exe::{find_program, program, quiet, quiet_std};
 pub use permissions::{

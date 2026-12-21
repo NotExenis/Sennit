@@ -285,7 +285,27 @@ pub struct ActiveRun {
     pub tools: Vec<ToolCard>,
     /// Calls the CLI refused during this turn.
     pub denied: Vec<agents::Denial>,
+    /// Sends messages into the turn, when the CLI takes them (Claude).
+    pub input: Option<agents::RunInput>,
+    /// Messages sent into the turn that the agent has not read yet.
+    pub steered: Vec<Queued>,
     pub _task: Task<()>,
+}
+
+/// A message written while a reply was running, waiting to be sent (or read by the agent).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Queued {
+    pub chat_id: i64,
+    pub text: String,
+    /// Attached files, relative to the agent's folder.
+    pub files: Vec<String>,
+}
+
+impl Queued {
+    /// The message as stored and sent: the text with its attachment note.
+    pub fn content(&self) -> String {
+        chat::with_attachments(&self.text, &self.files)
+    }
 }
 
 pub struct Workbench {
@@ -374,6 +394,8 @@ pub struct Workbench {
     pub(crate) scm_reshow: Option<(String, bool, bool)>,
     /// Files attached to the next chat message (relative to the open folder).
     pub(crate) attachments: Vec<String>,
+    /// Messages waiting for the running reply to finish, oldest first.
+    pub(crate) queued: Vec<Queued>,
     /// A sent message being edited in the composer (sending replaces it and what follows).
     pub(crate) editing: Option<i64>,
     /// Files offered for `@` mentions, for this folder, and whether they are being listed.
@@ -711,6 +733,10 @@ impl Workbench {
             window,
             |this, _, ev: &InputEvent, window, cx| {
                 match ev {
+                    InputEvent::PressEnter {
+                        shift: false,
+                        secondary: true,
+                    } => this.send_now(window, cx),
                     InputEvent::PressEnter { shift: false, .. } => this.send(window, cx),
                     // Re-render so the `/skill` suggestions follow what is typed.
                     InputEvent::Change => cx.notify(),
@@ -884,6 +910,7 @@ impl Workbench {
             scm_merge_prefilled: false,
             scm_reshow: None,
             attachments: Vec::new(),
+            queued: Vec::new(),
             editing: None,
             mention_files: None,
             mention_loading: false,

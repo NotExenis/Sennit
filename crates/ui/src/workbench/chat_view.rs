@@ -223,12 +223,44 @@ impl Workbench {
         // ---- composer ----
         let busy = self.run.is_some();
         let action = if busy {
-            Button::new("stop")
-                .danger()
-                .small()
-                .icon(Icon::new(IconName::Square))
-                .tooltip("Stop")
-                .on_click(cx.listener(|this, _, _w, cx| this.stop(cx)))
+            let here = self.run.as_ref().map(|r| r.chat_id) == self.current;
+            let typed = !self.chat_input.read(cx).value().trim().is_empty();
+            let now_tip = if self.run.as_ref().is_some_and(|r| r.input.is_some()) {
+                "Send now: the agent reads it at its next step (Ctrl+Enter)"
+            } else {
+                "Send now: stops this reply and sends it (Ctrl+Enter)"
+            };
+            div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .when(here && typed, |d| {
+                    d.child(
+                        Button::new("queue")
+                            .ghost()
+                            .small()
+                            .icon(Icon::new(IconName::Plus))
+                            .tooltip("Queue: sent when this reply finishes (Enter)")
+                            .on_click(cx.listener(|this, _, window, cx| this.send(window, cx))),
+                    )
+                    .child(
+                        Button::new("send-now")
+                            .primary()
+                            .small()
+                            .icon(Icon::new(IconName::ArrowUp))
+                            .tooltip(now_tip)
+                            .on_click(cx.listener(|this, _, window, cx| this.send_now(window, cx))),
+                    )
+                })
+                .child(
+                    Button::new("stop")
+                        .danger()
+                        .small()
+                        .icon(Icon::new(IconName::Square))
+                        .tooltip("Stop")
+                        .on_click(cx.listener(|this, _, _w, cx| this.stop(cx))),
+                )
+                .into_any_element()
         } else {
             Button::new("send")
                 .primary()
@@ -236,6 +268,7 @@ impl Workbench {
                 .icon(Icon::new(IconName::ArrowUp))
                 .tooltip("Send (Enter)")
                 .on_click(cx.listener(|this, _, window, cx| this.send(window, cx)))
+                .into_any_element()
         };
         let attach_base = self.agent_cwd();
         let attach_chips = (!self.attachments.is_empty()).then(|| {
@@ -367,6 +400,9 @@ impl Workbench {
         if let Some(m) = self.mention_chips(window, cx) {
             foot = foot.child(m);
         }
+        if let Some(q) = self.queue_bar(cx) {
+            foot = foot.child(q);
+        }
         if self.editing.is_some() {
             foot =
                 foot.child(
@@ -398,6 +434,95 @@ impl Workbench {
             .child(header)
             .child(center)
             .child(foot)
+    }
+
+    /// Messages written during a reply: sent into it and not read yet, then the queue.
+    fn queue_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let current = self.current?;
+        let steered: Vec<&super::Queued> = self
+            .run
+            .iter()
+            .filter(|r| r.chat_id == current)
+            .flat_map(|r| r.steered.iter())
+            .collect();
+        let queued: Vec<(usize, &super::Queued)> = self
+            .queued
+            .iter()
+            .enumerate()
+            .filter(|(_, q)| q.chat_id == current)
+            .collect();
+        let busy = self.run.is_some();
+        let typing = busy && !self.chat_input.read(cx).value().trim().is_empty();
+        if steered.is_empty() && queued.is_empty() && !typing {
+            return None;
+        }
+        let theme = cx.theme().clone();
+        let line = |text: &str| {
+            let first = text.lines().next().unwrap_or("").to_string();
+            div().flex_1().min_w_0().truncate().child(first)
+        };
+        let mut list = div().flex().flex_col().gap_1().text_xs();
+        for q in steered {
+            list = list.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .text_color(theme.muted_foreground)
+                    .child(Icon::new(IconName::LoaderCircle).with_size(Size::XSmall))
+                    .child(line(&q.text))
+                    .child(div().flex_none().child("waiting for the agent to read it")),
+            );
+        }
+        for (i, q) in queued {
+            let now_tip = if busy { "Send now" } else { "Send" };
+            list = list.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_color(theme.muted_foreground)
+                            .child("Queued"),
+                    )
+                    .child(line(&q.text))
+                    .child(
+                        icon_button(("queued-send", i), IconName::ArrowUp, now_tip).on_click(
+                            cx.listener(move |this, _, window, cx| {
+                                if i < this.queued.len() {
+                                    let q = this.queued.remove(i);
+                                    this.steer(q, window, cx);
+                                    cx.notify();
+                                }
+                            }),
+                        ),
+                    )
+                    .child(
+                        icon_button(("queued-edit", i), IconName::Pencil, "Edit").on_click(
+                            cx.listener(move |this, _, window, cx| this.edit_queued(i, window, cx)),
+                        ),
+                    )
+                    .child(
+                        icon_button(("queued-x", i), IconName::X, "Remove").on_click(cx.listener(
+                            move |this, _, _w, cx| {
+                                if i < this.queued.len() {
+                                    this.queued.remove(i);
+                                }
+                                cx.notify();
+                            },
+                        )),
+                    ),
+            );
+        }
+        if busy {
+            list =
+                list.child(div().text_color(theme.muted_foreground).child(
+                    "Enter queues a message for after this reply · Ctrl+Enter sends it now",
+                ));
+        }
+        Some(list.into_any_element())
     }
 
     /// Asks what to do with commands the agent was refused.

@@ -106,6 +106,9 @@ pub enum AgentEvent {
     },
     /// Calls the CLI refused because they were not allowed; sent just before `Done`.
     Denied(Vec<Denial>),
+    /// A message sent with `RunInput::send` during the run reached the agent (the text is
+    /// what was sent). What streams after this answers it too.
+    InputUsed(String),
     /// Terminal event: the turn finished.
     Done {
         text: String,

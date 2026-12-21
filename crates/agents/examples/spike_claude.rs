@@ -30,6 +30,7 @@ async fn turn(dir: &str, prompt: &str, resume: Option<String>) -> Option<String>
             AgentEvent::Error(e) => println!("\n[error] {e}"),
             AgentEvent::Usage(_)
             | AgentEvent::Denied(_)
+            | AgentEvent::InputUsed(_)
             | AgentEvent::ToolUse { .. }
             | AgentEvent::ToolResult { .. } => {}
         }

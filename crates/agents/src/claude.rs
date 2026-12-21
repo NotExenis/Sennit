@@ -2,7 +2,7 @@
 //! We only launch the CLI; credential files are never read.
 use crate::backend::{AgentBackend, Run};
 use crate::event::{AgentEvent, FileChange, Hunk, RunRequest, Usage};
-use crate::process::{spawn_cli, spawn_cli_with};
+use crate::process::spawn_cli_steerable;
 use serde_json::Value;
 use std::path::Path;
 use tokio::process::Command;
@@ -313,19 +313,47 @@ impl AgentBackend for ClaudeBackend {
             cmd.current_dir(cwd);
         }
         cmd.env("CLAUDE_CONFIG_DIR", &req.config_dir);
-        if req.images.is_empty() {
-            return spawn_cli(cmd, "claude", req.prompt, parse_line);
-        }
-        // Images only fit in a structured message; the CLI ends the turn when stdin closes.
-        cmd.arg("--input-format=stream-json");
+        // Structured input keeps stdin open for messages sent during the turn (the CLI takes
+        // them in at its next step, or starts a turn for them), and is the only way to send
+        // images. The CLI echoes each message when it reads it, which is how a sent message
+        // is known to have arrived.
+        cmd.args(["--input-format=stream-json", "--replay-user-messages"]);
         let (prompt, images) = (req.prompt, req.images);
-        spawn_cli_with(
+        spawn_cli_steerable(
             cmd,
             "claude",
             move || crate::images::claude_message(&prompt, &images),
+            steer_message,
             parse_line,
         )
     }
+}
+
+/// A message sent during a turn, as a stream-json stdin line.
+fn steer_message(text: &str) -> String {
+    crate::images::claude_message(text, &[])
+}
+
+/// The text of a user message the CLI echoed back (`--replay-user-messages`). Tool results
+/// are user messages too, but are never echoes.
+fn replayed_text(v: &Value) -> Option<String> {
+    if v["isReplay"] != true {
+        return None;
+    }
+    let content = &v["message"]["content"];
+    if let Some(s) = content.as_str() {
+        return Some(s.to_owned());
+    }
+    let blocks = content.as_array()?;
+    if blocks.iter().any(|b| b["type"] == "tool_result") {
+        return None;
+    }
+    let texts: Vec<&str> = blocks
+        .iter()
+        .filter(|b| b["type"] == "text")
+        .filter_map(|b| b["text"].as_str())
+        .collect();
+    (!texts.is_empty()).then(|| texts.join("\n"))
 }
 
 /// The extra system prompt: how to handle refusals, then the user's standing instructions.
@@ -387,6 +415,10 @@ pub fn parse_line(line: &str) -> Vec<AgentEvent> {
                     name,
                 })
             })
+            .collect(),
+        Some("user") if replayed_text(&v).is_some() => replayed_text(&v)
+            .map(AgentEvent::InputUsed)
+            .into_iter()
             .collect(),
         Some("user") => {
             let change = file_change(&v["tool_use_result"]);
@@ -638,6 +670,28 @@ mod tests {
             AgentEvent::ToolUse { summary, .. } => assert_eq!(summary, "Bash echo a echo b"),
             e => panic!("{e:?}"),
         }
+    }
+
+    #[test]
+    fn echoed_user_messages_are_reported_but_tool_results_are_not() {
+        // Shapes recorded from claude 2.1.348 with --replay-user-messages.
+        let text = r#"{"type":"user","message":{"role":"user","content":[{"type":"text","text":"Also: end with BANANA."}]},"session_id":"s","parent_tool_use_id":null,"isReplay":true}"#;
+        assert_eq!(
+            parse_line(text),
+            vec![AgentEvent::InputUsed("Also: end with BANANA.".into())]
+        );
+        let command = r#"{"type":"user","message":{"role":"user","content":"<command-name>/git-commit</command-name>"},"isReplay":true}"#;
+        assert_eq!(
+            parse_line(command),
+            vec![AgentEvent::InputUsed(
+                "<command-name>/git-commit</command-name>".into()
+            )]
+        );
+        let tool = r#"{"type":"user","message":{"role":"user","content":[{"tool_use_id":"t1","type":"tool_result","content":"one","is_error":false}]}}"#;
+        assert!(matches!(
+            parse_line(tool).as_slice(),
+            [AgentEvent::ToolResult { .. }]
+        ));
     }
 
     #[test]

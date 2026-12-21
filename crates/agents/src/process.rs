@@ -1,14 +1,80 @@
 //! Shared plumbing for CLI adapters: spawn, feed the prompt over stdin, parse
 //! stdout line by line into events.
-use crate::backend::Run;
+use crate::backend::{Run, RunInput};
 use crate::event::AgentEvent;
+use std::collections::VecDeque;
 use std::process::Stdio;
+use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::mpsc;
 
 /// How much of the end of stderr is kept for the error message.
 const STDERR_KEEP: usize = 16 * 1024;
+
+/// How long a finished turn waits for the CLI to start on a message that arrived as it ended.
+const HOLD: Duration = Duration::from_secs(20);
+
+/// Encodes one message sent during a run as the CLI's stdin line.
+pub(crate) type Encode = fn(&str) -> String;
+
+/// Tracks messages sent into a running CLI, so the run ends only once each was read.
+#[derive(Default)]
+struct Steering {
+    /// Written to stdin, not yet reported read by the CLI.
+    pending: VecDeque<String>,
+    /// A `Done` that came while messages were pending: the CLI will start another turn for them.
+    held: Option<AgentEvent>,
+    /// The CLI finished a turn with messages pending, so the next message it reports is one.
+    between_turns: bool,
+}
+
+impl Steering {
+    /// What to forward for one parsed event, and whether the run is over.
+    fn on_event(&mut self, ev: AgentEvent) -> (Option<AgentEvent>, bool) {
+        match ev {
+            AgentEvent::InputUsed(text) => {
+                let at = self
+                    .pending
+                    .iter()
+                    .position(|p| *p == text)
+                    .or_else(|| self.between_turns.then_some(0));
+                // Anything else is the CLI echoing the first prompt.
+                match at.and_then(|i| self.pending.remove(i)) {
+                    Some(sent) => {
+                        self.between_turns = false;
+                        self.held = None;
+                        (Some(AgentEvent::InputUsed(sent)), false)
+                    }
+                    None => (None, false),
+                }
+            }
+            AgentEvent::Started { .. } => {
+                self.held = None;
+                (Some(ev), false)
+            }
+            AgentEvent::Done {
+                is_error: false, ..
+            } if !self.pending.is_empty() => {
+                self.held = Some(ev);
+                self.between_turns = true;
+                (None, false)
+            }
+            AgentEvent::Done { .. } | AgentEvent::Error(_) => {
+                self.held = None;
+                (Some(ev), true)
+            }
+            other => (Some(other), false),
+        }
+    }
+}
+
+async fn recv_opt(rx: &mut Option<mpsc::UnboundedReceiver<String>>) -> Option<String> {
+    match rx {
+        Some(rx) => rx.recv().await,
+        None => None,
+    }
+}
 
 /// Starts `cmd` (already configured with args, env and cwd) and streams the
 /// events `parse` extracts from each stdout line. `name` is used in error text.
@@ -19,16 +85,32 @@ pub(crate) fn spawn_cli(
     prompt: String,
     parse: impl FnMut(&str) -> Vec<AgentEvent> + Send + 'static,
 ) -> std::io::Result<Run> {
-    spawn_cli_with(cmd, name, move || prompt, parse)
+    spawn_inner(cmd, name, move || prompt, parse, None)
 }
 
-/// Like `spawn_cli`, but the stdin text is built by `prompt` on a blocking worker thread
-/// (it may read files, such as attached images).
-pub(crate) fn spawn_cli_with(
+/// Like `spawn_cli`, but stdin stays open so more messages can be sent while the CLI works
+/// (each written as `encode` makes it), and the stdin text is built by `prompt` on a blocking
+/// worker thread (it may read files, such as attached images). The parser must report each
+/// message the CLI reads as `InputUsed`. The run ends at the first `Done` with no message
+/// still unread; then stdin is closed.
+pub(crate) fn spawn_cli_steerable(
+    cmd: Command,
+    name: &'static str,
+    prompt: impl FnOnce() -> String + Send + 'static,
+    encode: Encode,
+    parse: impl FnMut(&str) -> Vec<AgentEvent> + Send + 'static,
+) -> std::io::Result<Run> {
+    let (itx, irx) = mpsc::unbounded_channel();
+    let run = spawn_inner(cmd, name, prompt, parse, Some((irx, encode)))?;
+    Ok(run.with_input(RunInput(itx)))
+}
+
+fn spawn_inner(
     mut cmd: Command,
     name: &'static str,
     prompt: impl FnOnce() -> String + Send + 'static,
     mut parse: impl FnMut(&str) -> Vec<AgentEvent> + Send + 'static,
+    steer: Option<(mpsc::UnboundedReceiver<String>, Encode)>,
 ) -> std::io::Result<Run> {
     crate::exe::quiet(&mut cmd);
     let mut child = cmd
@@ -77,26 +159,74 @@ pub(crate) fn spawn_cli_with(
                 .await;
             return;
         };
-        if let Some(mut stdin) = stdin.take() {
-            if stdin.write_all(prompt.as_bytes()).await.is_err() {
+        if let Some(s) = stdin.as_mut() {
+            if s.write_all(prompt.as_bytes()).await.is_err() || s.flush().await.is_err() {
                 let _ = tx
                     .send(AgentEvent::Error("could not send prompt".into()))
                     .await;
                 return;
             }
         }
+        let (mut input, encode) = match steer {
+            Some((rx, encode)) => (Some(rx), Some(encode)),
+            // Closing stdin tells the CLI the prompt is complete.
+            None => {
+                stdin = None;
+                (None, None)
+            }
+        };
+        let mut steering = Steering::default();
+        let mut hold_until = tokio::time::Instant::now();
         let mut finished = false;
         if let Some(stdout) = stdout {
             let mut lines = BufReader::new(stdout).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
-                for ev in parse(&line) {
-                    finished |= matches!(ev, AgentEvent::Done { .. } | AgentEvent::Error(_));
+            loop {
+                let mut out = Vec::new();
+                tokio::select! {
+                    biased;
+                    line = lines.next_line() => {
+                        let Ok(Some(line)) = line else { break };
+                        for ev in parse(&line) {
+                            let (fwd, end) = steering.on_event(ev);
+                            out.extend(fwd);
+                            finished |= end;
+                        }
+                        if steering.held.is_some() && !finished {
+                            hold_until = tokio::time::Instant::now() + HOLD;
+                        }
+                    }
+                    msg = recv_opt(&mut input), if input.is_some() && stdin.is_some() => {
+                        match (msg, stdin.as_mut(), encode) {
+                            (Some(text), Some(s), Some(encode)) => {
+                                let line = encode(&text);
+                                if s.write_all(line.as_bytes()).await.is_ok()
+                                    && s.flush().await.is_ok()
+                                {
+                                    steering.pending.push_back(text);
+                                }
+                            }
+                            _ => input = None,
+                        }
+                    }
+                    _ = tokio::time::sleep_until(hold_until), if steering.held.is_some() => {
+                        // The CLI did not start on the late message: end with the turn it gave.
+                        out.extend(steering.held.take());
+                        finished = true;
+                    }
+                }
+                if finished {
+                    // Ends the CLI's input; anything sent after this is never written.
+                    stdin = None;
+                    input = None;
+                }
+                for ev in out {
                     if tx.send(ev).await.is_err() {
                         return;
                     }
                 }
             }
         }
+        drop(stdin);
         let status = child.wait().await;
         let err = stderr_task.await.unwrap_or_default();
         if !finished {
@@ -137,6 +267,114 @@ mod tests {
             .await
             .expect("the run must not hang");
         assert!(matches!(ev, Some(AgentEvent::Done { text, .. }) if text == "done"));
+    }
+
+    /// A fake CLI: `start` / `used:<text>` / `done` lines become events.
+    fn fake_parse(line: &str) -> Vec<AgentEvent> {
+        if line == "start" {
+            return vec![AgentEvent::Started {
+                session_id: "s".into(),
+            }];
+        }
+        if let Some(t) = line.strip_prefix("used:") {
+            return vec![AgentEvent::InputUsed(t.into())];
+        }
+        if line == "done" {
+            return vec![AgentEvent::Done {
+                text: String::new(),
+                is_error: false,
+                session_id: None,
+                cost_usd: None,
+            }];
+        }
+        vec![]
+    }
+
+    fn line(t: &str) -> String {
+        format!("{t}\n")
+    }
+
+    async fn all_events(mut run: Run) -> Vec<AgentEvent> {
+        let mut out = Vec::new();
+        let wait = std::time::Duration::from_secs(10);
+        while let Some(ev) = tokio::time::timeout(wait, run.recv())
+            .await
+            .expect("no hang")
+        {
+            out.push(ev);
+        }
+        out
+    }
+
+    #[tokio::test]
+    async fn a_message_sent_during_the_run_reaches_the_cli() {
+        let mut cmd = Command::new("sh");
+        // Echoes the first prompt (dropped), then the message sent mid-run.
+        cmd.args([
+            "-c",
+            "read a; echo start; echo used:$a; read b; echo used:$b; echo done; read c; echo after",
+        ]);
+        let run = spawn_cli_steerable(cmd, "test", || line("first"), line, fake_parse).unwrap();
+        assert!(run.input().unwrap().send("more"));
+        let evs = all_events(run).await;
+        assert!(matches!(&evs[0], AgentEvent::Started { .. }));
+        assert_eq!(evs[1], AgentEvent::InputUsed("more".into()));
+        assert!(matches!(evs[2], AgentEvent::Done { .. }));
+        // stdin was closed at `done`, so `read c` ended the script without more output.
+        assert_eq!(evs.len(), 3);
+    }
+
+    #[tokio::test]
+    async fn a_message_left_unread_at_the_end_of_a_turn_gets_its_own_turn() {
+        let mut cmd = Command::new("sh");
+        // Finishes the first turn only after the second message arrived, then answers it.
+        cmd.args([
+            "-c",
+            "read a; read b; echo done; echo start; echo used:$b; echo done",
+        ]);
+        let run = spawn_cli_steerable(cmd, "test", || line("first"), line, fake_parse).unwrap();
+        assert!(run.input().unwrap().send("late"));
+        let evs = all_events(run).await;
+        assert!(matches!(&evs[0], AgentEvent::Started { .. }));
+        assert_eq!(evs[1], AgentEvent::InputUsed("late".into()));
+        assert!(matches!(evs[2], AgentEvent::Done { .. }));
+        assert_eq!(evs.len(), 3, "the first turn's Done is not passed on");
+    }
+
+    #[test]
+    fn a_held_turn_is_released_by_the_echo_even_when_its_text_differs() {
+        let mut s = Steering::default();
+        s.pending.push_back("/skill do it".into());
+        let done = AgentEvent::Done {
+            text: String::new(),
+            is_error: false,
+            session_id: None,
+            cost_usd: None,
+        };
+        assert_eq!(s.on_event(done.clone()), (None, false));
+        // The CLI expands commands, so the echo does not match what was sent.
+        let (fwd, end) = s.on_event(AgentEvent::InputUsed("<command-name>".into()));
+        assert_eq!(fwd, Some(AgentEvent::InputUsed("/skill do it".into())));
+        assert!(!end);
+        assert_eq!(s.on_event(done.clone()), (Some(done), true));
+    }
+
+    #[test]
+    fn the_first_prompt_echo_and_errors_pass_through_correctly() {
+        let mut s = Steering::default();
+        assert_eq!(
+            s.on_event(AgentEvent::InputUsed("first".into())),
+            (None, false)
+        );
+        s.pending.push_back("x".into());
+        let err = AgentEvent::Done {
+            text: "boom".into(),
+            is_error: true,
+            session_id: None,
+            cost_usd: None,
+        };
+        // An error ends the run even with a message unread.
+        assert_eq!(s.on_event(err.clone()), (Some(err), true));
     }
 
     #[tokio::test]

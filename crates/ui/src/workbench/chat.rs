@@ -1,5 +1,5 @@
 //! Chat logic: sending, resuming vs. replaying, agent events, retry.
-use super::{ActiveRun, ChangeRow, Screen, Status, ToolCard, Workbench};
+use super::{ActiveRun, ChangeRow, Queued, Screen, Status, ToolCard, Workbench};
 use crate::bridge;
 use agents::transcript::{self, Speaker, Turn};
 use agents::{AgentEvent, RunRequest};
@@ -66,6 +66,7 @@ impl Workbench {
     }
 
     pub(crate) fn delete_chat(&mut self, id: i64, cx: &mut Context<Self>) {
+        self.queued.retain(|q| q.chat_id != id);
         if self.run.as_ref().is_some_and(|r| r.chat_id == id) {
             self.run = None;
         }
@@ -229,7 +230,17 @@ impl Workbench {
         max <= px(0.) || off >= max - px(60.)
     }
 
+    /// Enter: sends, or while a reply runs, queues the message for after it.
     pub(crate) fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.submit(false, window, cx);
+    }
+
+    /// Ctrl+Enter: like `send`, but while a reply runs the message goes to the agent now.
+    pub(crate) fn send_now(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.submit(true, window, cx);
+    }
+
+    fn submit(&mut self, now: bool, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.chat_input.read(cx).value().trim().to_string();
         if is_clear_command(&text) {
             // Like `/clear` in the Claude CLI: start over. The old chat stays in the Chats list.
@@ -248,8 +259,136 @@ impl Workbench {
             cx.notify();
             return;
         }
-        if text.is_empty() || self.run.is_some() || self.mounting {
+        if text.is_empty() || self.mounting {
             return;
+        }
+        if self.run.is_some() {
+            self.hold_message(text, now, window, cx);
+            return;
+        }
+        let files = self.attachments.clone();
+        if self.dispatch(text, &files, window, cx) {
+            self.attachments.clear();
+            self.chat_input
+                .update(cx, |s, cx| s.set_value("", window, cx));
+        }
+    }
+
+    /// A message written while a reply runs: sent into the turn (`now`) or queued.
+    fn hold_message(
+        &mut self,
+        text: String,
+        now: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(chat_id) = self.current else {
+            self.notice = "Wait for the reply to finish, or stop it.".into();
+            cx.notify();
+            return;
+        };
+        let q = Queued {
+            chat_id,
+            text,
+            files: std::mem::take(&mut self.attachments),
+        };
+        self.chat_input
+            .update(cx, |s, cx| s.set_value("", window, cx));
+        if now {
+            self.steer(q, window, cx);
+        } else {
+            self.queued.push(q);
+        }
+        cx.notify();
+    }
+
+    /// Gets `q` to the agent now: into the running turn when the CLI takes messages (Claude),
+    /// otherwise by stopping the reply and sending it as the next prompt.
+    pub(crate) fn steer(&mut self, q: Queued, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(run) = self.run.as_mut() else {
+            // Nothing running any more: just send it.
+            self.queued.insert(0, q);
+            self.send_queued(0, window, cx);
+            return;
+        };
+        if run.chat_id != q.chat_id {
+            self.notice = "The running reply belongs to another chat; this message waits.".into();
+            self.queued.push(q);
+            return;
+        }
+        if q.text.starts_with('/') {
+            // The CLI expands commands, so they cannot be followed into a running turn.
+            self.notice = "Commands like /skill wait until the reply finishes.".into();
+            self.queued.push(q);
+            return;
+        }
+        if let Some(input) = &run.input {
+            if input.send(&q.content()) {
+                run.steered.push(q);
+                return;
+            }
+        }
+        self.stop(cx);
+        if self.dispatch(q.text.clone(), &q.files, window, cx) {
+            return;
+        }
+        self.queued.insert(0, q);
+    }
+
+    /// Sends queued message `i` as a new prompt, if no reply is running.
+    pub(crate) fn send_queued(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.run.is_some() || self.mounting || i >= self.queued.len() {
+            return;
+        }
+        if Some(self.queued[i].chat_id) != self.current {
+            return;
+        }
+        let q = self.queued.remove(i);
+        if !self.dispatch(q.text.clone(), &q.files, window, cx) {
+            self.queued.insert(i, q);
+        }
+        cx.notify();
+    }
+
+    /// After a reply finished normally: the next queued message of the open chat goes out.
+    fn send_next_queued(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(i) = self
+            .queued
+            .iter()
+            .position(|q| Some(q.chat_id) == self.current)
+        {
+            self.send_queued(i, window, cx);
+        }
+    }
+
+    /// Messages sent into a turn that ended before the agent read them go first in the queue.
+    fn requeue_unread(&mut self, steered: Vec<Queued>) {
+        put_first(&mut self.queued, steered);
+    }
+
+    /// Puts a queued message back in the composer to change it.
+    pub(crate) fn edit_queued(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if i >= self.queued.len() {
+            return;
+        }
+        let q = self.queued.remove(i);
+        self.chat_input
+            .update(cx, |s, cx| s.set_value(q.text.clone(), window, cx));
+        self.attachments = q.files;
+        cx.notify();
+    }
+
+    /// Starts a turn for a new user message in the open chat. False (with a notice) if it
+    /// could not be sent; nothing is stored then.
+    fn dispatch(
+        &mut self,
+        text: String,
+        files: &[String],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.run.is_some() || self.mounting {
+            return false;
         }
         let Some(row) = self
             .selected
@@ -257,22 +396,22 @@ impl Workbench {
         else {
             self.notice = "Pick an account first (add one under Accounts).".into();
             cx.notify();
-            return;
+            return false;
         };
         if row.status != Status::Ready {
             self.notice = format!("“{}” is not signed in.", row.account.name);
             cx.notify();
-            return;
+            return false;
         }
         let account = row.account.clone();
         if let Some(msg) = self.skill_problem(&text, &account) {
             self.notice = msg;
             cx.notify();
-            return;
+            return false;
         }
 
         if !self.apply_pending_edit(cx) {
-            return;
+            return false;
         }
         let chat_id = match self.current {
             Some(id) => id,
@@ -284,30 +423,26 @@ impl Workbench {
                 Err(e) => {
                     self.notice = format!("Could not create chat: {e}");
                     cx.notify();
-                    return;
+                    return false;
                 }
             },
         };
 
         let prior = self.messages.clone();
         self.note_if_switched(chat_id, &prior, &account);
-        let text = with_attachments(&text, &self.attachments);
+        let text = with_attachments(&text, files);
         match self.db.add_message(chat_id, Role::User, &text, None) {
-            Ok(m) => {
-                self.messages.push(m);
-                self.attachments.clear();
-            }
+            Ok(m) => self.messages.push(m),
             Err(e) => {
                 self.notice = format!("Could not save message: {e}");
                 cx.notify();
-                return;
+                return false;
             }
         }
-        self.chat_input
-            .update(cx, |s, cx| s.set_value("", window, cx));
         self.notice.clear();
         self.approval = None;
         self.start_turn(chat_id, text, account, prior, window, cx);
+        true
     }
 
     /// Re-runs the last, unanswered user message on another ready account.
@@ -458,6 +593,13 @@ impl Workbench {
             };
             match started {
                 Ok(mut run) => {
+                    let input = run.input();
+                    this.update(cx, |this, _| {
+                        if let Some(r) = this.run.as_mut().filter(|r| r.chat_id == chat_id) {
+                            r.input = input;
+                        }
+                    })
+                    .ok();
                     while let Some(ev) = run.recv().await {
                         let alive = this
                             .update_in(cx, |this, window, cx| {
@@ -487,6 +629,8 @@ impl Workbench {
             cwd,
             tools: Vec::new(),
             denied: Vec::new(),
+            input: None,
+            steered: Vec::new(),
             _task: task,
         });
         self.refresh_chats(cx);
@@ -509,6 +653,7 @@ impl Workbench {
             return;
         };
         if choice == Approval::Deny {
+            self.send_next_queued(window, cx);
             cx.notify();
             return;
         }
@@ -533,6 +678,7 @@ impl Workbench {
         self.apply_settings(window, cx);
         if p.worked_around && choice != Approval::Once {
             // Already done another way: only remember the answer for next time.
+            self.send_next_queued(window, cx);
             cx.notify();
             return;
         }
@@ -560,6 +706,7 @@ impl Workbench {
 
     pub(crate) fn stop(&mut self, cx: &mut Context<Self>) {
         if let Some(run) = self.run.take() {
+            self.requeue_unread(run.steered);
             self.save_tools(run.chat_id, &run.tools);
             if !run.buf.is_empty() {
                 let content = format!("{}\n\n[stopped]", run.buf);
@@ -665,6 +812,25 @@ impl Workbench {
                     }
                 }
             }
+            AgentEvent::InputUsed(sent) => {
+                let at = run.steered.iter().position(|q| q.content() == sent);
+                if let Some(q) = at.or((!run.steered.is_empty()).then_some(0)) {
+                    let q = run.steered.remove(q);
+                    // The reply so far answered the earlier message; the rest answers this one.
+                    let buf = std::mem::take(&mut run.buf);
+                    let tools = std::mem::take(&mut run.tools);
+                    let account = run.account.clone();
+                    self.save_tools(chat_id, &tools);
+                    if !buf.trim().is_empty() {
+                        self.save_assistant(chat_id, &account, &buf, cx);
+                    }
+                    match self.db.add_message(chat_id, Role::User, &q.content(), None) {
+                        Ok(m) if self.current == Some(chat_id) => self.messages.push(m),
+                        Ok(_) => {}
+                        Err(e) => self.notice = format!("Could not save message: {e}"),
+                    }
+                }
+            }
             AgentEvent::Usage(u) => {
                 let id = run.account.id;
                 let rec = UsageRecord {
@@ -686,7 +852,10 @@ impl Workbench {
                 session_id,
                 ..
             } => {
-                let Some(run) = self.run.take() else { return };
+                let Some(mut run) = self.run.take() else {
+                    return;
+                };
+                self.requeue_unread(std::mem::take(&mut run.steered));
                 // A reply changes the account's usage: read the real number again.
                 self.refresh_usage(Some(run.account.id), window, cx);
                 self.save_tools(chat_id, &run.tools);
@@ -718,10 +887,14 @@ impl Workbench {
                             });
                         }
                     }
+                    if self.approval.is_none() {
+                        self.send_next_queued(window, cx);
+                    }
                 }
             }
             AgentEvent::Error(e) => {
                 if let Some(run) = self.run.take() {
+                    self.requeue_unread(run.steered);
                     self.save_tools(chat_id, &run.tools);
                     self.save_partial(chat_id, &run.account, &run.buf, cx);
                 }
@@ -916,6 +1089,11 @@ impl Workbench {
 pub(crate) const CHAT_WINDOW: usize = 24;
 
 /// Ends a reply that an error cut short (it still counts as unanswered).
+/// Puts `first` in front of `queue`, keeping both orders.
+pub(crate) fn put_first(queue: &mut Vec<Queued>, first: Vec<Queued>) {
+    queue.splice(0..0, first);
+}
+
 const CUT_SHORT: &str = "\n\n[stopped by an error]";
 
 /// The last user message, if nothing answered it: after it come only tool cards, notes, or
@@ -1254,6 +1432,27 @@ mod tests {
             msg(Role::Assistant, "hello"),
         ]);
         assert_eq!(turns.len(), 2);
+    }
+
+    #[core::prelude::v1::test]
+    fn unread_messages_go_back_to_the_front_of_the_queue_in_order() {
+        let q = |t: &str| Queued {
+            chat_id: 1,
+            text: t.into(),
+            files: vec![],
+        };
+        let mut queue = vec![q("later")];
+        put_first(&mut queue, vec![q("a"), q("b")]);
+        let texts: Vec<&str> = queue.iter().map(|q| q.text.as_str()).collect();
+        assert_eq!(texts, ["a", "b", "later"]);
+        let with_file = Queued {
+            files: vec!["src/x.rs".into()],
+            ..q("look")
+        };
+        assert_eq!(
+            with_file.content(),
+            with_attachments("look", &with_file.files)
+        );
     }
 
     #[core::prelude::v1::test]
