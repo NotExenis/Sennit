@@ -394,6 +394,30 @@ pub static COMMANDS: &[Command] = &[
     ),
     cmd!("new_chat", "New chat", "Chat", "", false, wb::NewChatAction),
     cmd!(
+        "next_chat",
+        "Next chat",
+        "Chat",
+        "ctrl-tab",
+        false,
+        wb::NextChat
+    ),
+    cmd!(
+        "previous_chat",
+        "Previous chat",
+        "Chat",
+        "ctrl-shift-tab",
+        false,
+        wb::PreviousChat
+    ),
+    cmd!(
+        "close_chat",
+        "Close chat tab",
+        "Chat",
+        "",
+        false,
+        wb::CloseChatTab
+    ),
+    cmd!(
         "toggle_edits",
         "Toggle agent edits",
         "Chat",

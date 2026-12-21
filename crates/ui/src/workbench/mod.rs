@@ -13,6 +13,7 @@ mod change_preview;
 mod chat;
 mod chat_extras;
 mod chat_log;
+mod chat_tabs;
 mod chat_view;
 mod context_menu;
 mod docking;
@@ -109,6 +110,9 @@ actions!(
         CloseAllTabs,
         TogglePalette,
         NewChatAction,
+        NextChat,
+        PreviousChat,
+        CloseChatTab,
         ToggleChatPane,
         ToggleEdits,
         ShowAccounts,
@@ -256,10 +260,8 @@ pub struct Tab {
     pub _find: Subscription,
 }
 
-/// The turn currently streaming. Dropping it cancels the CLI process.
 /// Refused tool calls waiting for the user's answer.
 pub struct PendingApproval {
-    pub chat_id: i64,
     pub account: Account,
     pub denials: Vec<agents::Denial>,
     /// The agent carried on with other tools after every refusal, so it probably found
@@ -275,8 +277,8 @@ pub struct Grants {
     pub removals: Vec<String>,
 }
 
+/// A chat's turn while it streams. Dropping it cancels the CLI process.
 pub struct ActiveRun {
-    pub chat_id: i64,
     pub account: Account,
     pub buf: String,
     pub session_id: Option<String>,
@@ -325,12 +327,19 @@ pub struct Workbench {
     pub(crate) messages: Vec<ChatMessage>,
     pub(crate) chat_input: Entity<TextareaState>,
     pub(crate) search_input: Entity<InputState>,
+    /// The account of the chat on screen (the others keep theirs, see `chat_account`).
     pub(crate) selected: Option<i64>,
-    pub(crate) run: Option<ActiveRun>,
-    /// Commands the agent was refused; the chat asks the user what to do with them.
-    pub(crate) approval: Option<PendingApproval>,
-    /// What the user just allowed, applied to the next turn only.
-    pub(crate) grants: Grants,
+    /// Open chats in tab order (always holds `current`), and the composers of those not shown.
+    pub(crate) open_chats: Vec<chat_tabs::ChatTab>,
+    pub(crate) parked: HashMap<Option<i64>, chat_tabs::ParkedChat>,
+    /// Chats whose reply ended while another one was shown.
+    pub(crate) unread: HashSet<i64>,
+    /// The replies being written now, by chat.
+    pub(crate) runs: HashMap<i64, ActiveRun>,
+    /// Commands the agent was refused, by chat; the chat asks the user what to do with them.
+    pub(crate) approvals: HashMap<i64, PendingApproval>,
+    /// What the user just allowed, applied to that chat's next turn only.
+    pub(crate) grants: HashMap<i64, Grants>,
     pub(crate) notice: String,
     /// The `/usage` card is open above the composer.
     pub(crate) usage_card: bool,
@@ -339,9 +348,8 @@ pub struct Workbench {
     pub(crate) chat_log: Entity<chat_log::ChatLog>,
     pub(crate) chat_log_sig: u64,
     pub(crate) allow_edits: bool,
-    /// Changes from the latest agent turn, and the chat they belong to.
-    pub(crate) changes: Vec<ChangeRow>,
-    pub(crate) changes_chat: Option<i64>,
+    /// File changes from the latest agent turn of each chat.
+    pub(crate) changes: HashMap<i64, Vec<ChangeRow>>,
     // workspace and editor
     pub(crate) workspace: Option<PathBuf>,
     pub(crate) tree: HashMap<PathBuf, Vec<Entry>>,
@@ -394,7 +402,7 @@ pub struct Workbench {
     pub(crate) scm_reshow: Option<(String, bool, bool)>,
     /// Files attached to the next chat message (relative to the open folder).
     pub(crate) attachments: Vec<String>,
-    /// Messages waiting for the running reply to finish, oldest first.
+    /// Messages waiting for their chat's running reply to finish, oldest first.
     pub(crate) queued: Vec<Queued>,
     /// A sent message being edited in the composer (sending replaces it and what follows).
     pub(crate) editing: Option<i64>,
@@ -868,17 +876,22 @@ impl Workbench {
             chat_input,
             search_input,
             selected: None,
-            run: None,
-            approval: None,
-            grants: Grants::default(),
+            open_chats: vec![chat_tabs::ChatTab {
+                id: None,
+                title: chat_tabs::NEW_CHAT.into(),
+            }],
+            parked: HashMap::new(),
+            unread: HashSet::new(),
+            runs: HashMap::new(),
+            approvals: HashMap::new(),
+            grants: HashMap::new(),
             notice: String::new(),
             usage_card: false,
             chat_scroll,
             chat_log,
             chat_log_sig: 0,
             allow_edits,
-            changes: Vec::new(),
-            changes_chat: None,
+            changes: HashMap::new(),
             workspace: None,
             tree: HashMap::new(),
             expanded: HashSet::new(),
@@ -1340,7 +1353,14 @@ impl Render for Workbench {
             .on_action(
                 cx.listener(|this, _: &TogglePalette, window, cx| this.toggle_palette(window, cx)),
             )
-            .on_action(cx.listener(|this, _: &NewChatAction, _w, cx| this.new_chat(cx)))
+            .on_action(cx.listener(|this, _: &NewChatAction, window, cx| this.new_chat(window, cx)))
+            .on_action(cx.listener(|this, _: &NextChat, window, cx| this.cycle_chat(1, window, cx)))
+            .on_action(
+                cx.listener(|this, _: &PreviousChat, window, cx| this.cycle_chat(-1, window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &CloseChatTab, window, cx| {
+                this.close_chat_tab(this.current, window, cx)
+            }))
             .on_action(cx.listener(|this, _: &ToggleChatPane, _w, cx| this.toggle_chat_pane(cx)))
             .on_action(cx.listener(|this, _: &ToggleEdits, _w, cx| this.toggle_edits(cx)))
             .on_action(cx.listener(|this, _: &ShowAccounts, _w, cx| {

@@ -66,8 +66,16 @@ permission, command allow-list, standing instructions) and starts the backend. E
 revert), usage. If the account differs from the last assistant reply, the prompt carries a
 transcript built by `agents::transcript` within a character budget.
 
+Several chats can run at once (`workbench/chat_tabs.rs`). Running replies, refused commands,
+one-turn permissions and file changes are kept per chat id (`runs`, `approvals`, `grants`,
+`changes`), so events always land in their own chat, on screen or not. `current`, `messages`,
+`selected` and the composer belong to the chat on screen; the others' draft, attachments and
+account wait in `parked`. The account picked for a chat is stored in `chats.account_id`, and the
+open tabs in the session. Closing a tab does not stop its reply. If two chats changed the same
+file, reverting it takes out only that chat's parts instead of restoring the whole file.
+
 Messages written while a reply runs: Enter queues them (`Workbench::queued`, per chat, in
-memory); the next one of the open chat is sent when the reply finishes normally (not after an
+memory); a chat's next one is sent when its reply finishes normally, also in the background (not after an
 error, a stop, or while a refused command waits for an answer). Ctrl+Enter ("send now") hands
 it to the running turn: Claude runs with `--input-format=stream-json --replay-user-messages` and
 stdin left open (`process::spawn_cli_steerable`, `RunInput`), the CLI takes the message in at its

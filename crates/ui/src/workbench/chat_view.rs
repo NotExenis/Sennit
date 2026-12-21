@@ -20,10 +20,7 @@ impl Workbench {
     ) -> impl IntoElement {
         let theme = cx.theme().clone();
         let now = usage::now();
-        let streaming = self
-            .run
-            .as_ref()
-            .filter(|r| Some(r.chat_id) == self.current);
+        let streaming = self.run_here();
 
         let center: AnyElement = if self.messages.is_empty() && streaming.is_none() {
             let hint = if self.accounts.is_empty() {
@@ -41,30 +38,16 @@ impl Workbench {
         };
 
         // ---- header ----
-        let title = self
-            .current
-            .and_then(|id| self.chats.iter().find(|c| c.id == id))
-            .map(|c| c.title.clone())
-            .unwrap_or_else(|| "New chat".into());
         let header = div()
             .flex()
             .flex_none()
             .items_center()
-            .gap_2()
-            .h(px(44.))
-            .pl_4()
+            .gap_1()
+            .h(px(40.))
             .pr_2()
             .border_b_1()
             .border_color(theme.border)
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_sm()
-                    .font_weight(FontWeight::MEDIUM)
-                    .child(title),
-            )
+            .child(self.chat_tab_bar(cx))
             .children((!self.messages.is_empty()).then(|| {
                 icon_button(
                     "header-export",
@@ -75,7 +58,7 @@ impl Workbench {
             }))
             .child(
                 icon_button("header-new-chat", IconName::Plus, "New chat")
-                    .on_click(cx.listener(|this, _, _w, cx| this.new_chat(cx))),
+                    .on_click(cx.listener(|this, _, window, cx| this.new_chat(window, cx))),
             );
 
         // ---- account picker ----
@@ -107,7 +90,7 @@ impl Workbench {
                     .icon(Icon::new(IconName::User))
                     .label(current)
                     .dropdown_caret(true)
-                    .tooltip("Account used for this chat")
+                    .tooltip("Account used for this chat (each chat has its own)")
                     .dropdown_menu(move |mut menu, _w, _cx| {
                         for (id, name) in &ready {
                             let (me, id) = (me.clone(), *id);
@@ -115,11 +98,7 @@ impl Workbench {
                                 PopupMenuItem::new(name.clone())
                                     .checked(Some(id) == selected)
                                     .on_click(move |_, _window, cx| {
-                                        me.update(cx, |this, cx| {
-                                            this.selected = Some(id);
-                                            cx.notify();
-                                        })
-                                        .ok();
+                                        me.update(cx, |this, cx| this.pick_account(id, cx)).ok();
                                     }),
                             );
                         }
@@ -221,11 +200,10 @@ impl Workbench {
         }
 
         // ---- composer ----
-        let busy = self.run.is_some();
-        let action = if busy {
-            let here = self.run.as_ref().map(|r| r.chat_id) == self.current;
+        let running = self.run_here();
+        let action = if let Some(run) = running {
             let typed = !self.chat_input.read(cx).value().trim().is_empty();
-            let now_tip = if self.run.as_ref().is_some_and(|r| r.input.is_some()) {
+            let now_tip = if run.input.is_some() {
                 "Send now: the agent reads it at its next step (Ctrl+Enter)"
             } else {
                 "Send now: stops this reply and sends it (Ctrl+Enter)"
@@ -234,7 +212,7 @@ impl Workbench {
                 .flex()
                 .items_center()
                 .gap_1()
-                .when(here && typed, |d| {
+                .when(typed, |d| {
                     d.child(
                         Button::new("queue")
                             .ghost()
@@ -440,9 +418,8 @@ impl Workbench {
     fn queue_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let current = self.current?;
         let steered: Vec<&super::Queued> = self
-            .run
+            .run_here()
             .iter()
-            .filter(|r| r.chat_id == current)
             .flat_map(|r| r.steered.iter())
             .collect();
         let queued: Vec<(usize, &super::Queued)> = self
@@ -451,7 +428,7 @@ impl Workbench {
             .enumerate()
             .filter(|(_, q)| q.chat_id == current)
             .collect();
-        let busy = self.run.is_some();
+        let busy = self.run_here().is_some();
         let typing = busy && !self.chat_input.read(cx).value().trim().is_empty();
         if steered.is_empty() && queued.is_empty() && !typing {
             return None;
@@ -527,10 +504,7 @@ impl Workbench {
 
     /// Asks what to do with commands the agent was refused.
     fn approval_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let p = self
-            .approval
-            .as_ref()
-            .filter(|p| Some(p.chat_id) == self.current && self.run.is_none())?;
+        let p = self.approvals.get(&self.current?)?;
         let theme = cx.theme().clone();
         let mut lines = div().flex().flex_col().gap_0p5();
         for d in p.denials.iter().take(3) {
@@ -645,7 +619,7 @@ impl Workbench {
 
     /// Offered when the last message has no reply: re-run it on another account.
     fn retry_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.run.is_some() || super::chat::unanswered(&self.messages).is_none() {
+        if self.run_here().is_some() || super::chat::unanswered(&self.messages).is_none() {
             return None;
         }
         let theme = cx.theme().clone();
@@ -728,10 +702,7 @@ impl Workbench {
                     .small()
                     .outline()
                     .label(format!("Switch to “{}”", short_name(&r.account.name)))
-                    .on_click(cx.listener(move |this, _, _w, cx| {
-                        this.selected = Some(id);
-                        cx.notify();
-                    })),
+                    .on_click(cx.listener(move |this, _, _w, cx| this.pick_account(id, cx))),
             );
         }
         Some(bar.into_any_element())
@@ -740,7 +711,7 @@ impl Workbench {
     /// Files the agent changed in its latest turn, with diff and revert.
     /// What the hover card of a changed file shows, read when the hover starts.
     pub(crate) fn change_preview(&self, i: usize) -> Option<super::change_preview::ChangePreview> {
-        let c = self.changes.get(i)?;
+        let c = self.shown_changes().get(i)?;
         let rel = self
             .workspace
             .as_deref()
@@ -775,13 +746,14 @@ impl Workbench {
     }
 
     fn changes_panel(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.changes.is_empty() || self.changes_chat != self.current {
+        let changes = self.shown_changes();
+        if changes.is_empty() {
             return None;
         }
         let theme = cx.theme().clone();
         let folded = self.changes_folded;
         let count = |sign: char| -> usize {
-            self.changes
+            changes
                 .iter()
                 .filter(|c| !c.reverted)
                 .map(|c| c.diff.iter().filter(|l| l.starts_with(sign)).count())
@@ -810,7 +782,7 @@ impl Workbench {
                     .min_w_0()
                     .truncate()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(format!("Agent changed {} file(s)", self.changes.len())),
+                    .child(format!("Agent changed {} file(s)", changes.len())),
             )
             // Folded: the totals stand in for the per-file rows.
             .when(folded, |d| {
@@ -838,7 +810,7 @@ impl Workbench {
         if folded {
             return Some(col.into_any_element());
         }
-        for (i, c) in self.changes.iter().enumerate() {
+        for (i, c) in changes.iter().enumerate() {
             let added = c.diff.iter().filter(|l| l.starts_with('+')).count();
             let removed = c.diff.iter().filter(|l| l.starts_with('-')).count();
             let rel = self
@@ -887,7 +859,8 @@ impl Workbench {
                         .text_sm()
                         .cursor_pointer()
                         .on_click(cx.listener(move |this, _, _w, cx| {
-                            if let Some(c) = this.changes.get_mut(i) {
+                            let rows = this.current.and_then(|id| this.changes.get_mut(&id));
+                            if let Some(c) = rows.and_then(|r| r.get_mut(i)) {
                                 c.show_diff = !c.show_diff;
                                 cx.notify();
                             }

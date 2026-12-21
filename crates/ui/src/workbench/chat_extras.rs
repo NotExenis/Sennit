@@ -63,7 +63,7 @@ impl Workbench {
     /// Puts a sent message back in the composer (with its attachments). Sending it then
     /// replaces that message and everything after it.
     pub(crate) fn edit_message(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
-        if self.run.is_some() {
+        if self.run_here().is_some() {
             return;
         }
         let Some(m) = self
@@ -110,7 +110,7 @@ impl Workbench {
     /// Runs the last message again in place of its reply, on the account picked now. Files
     /// the agent changed are left as they are (undo them from the changes panel).
     pub(crate) fn regenerate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(chat), None) = (self.current, &self.run) else {
+        let (Some(chat), None) = (self.current, self.run_here()) else {
             return;
         };
         let Some(user) = self.messages.iter().rposition(|m| m.role == Role::User) else {

@@ -74,6 +74,7 @@ impl Workbench {
             expanded,
             sidebar: sidebar_name(&self.sidebar).into(),
             chat: self.current,
+            chats: self.open_chats.iter().filter_map(|t| t.id).collect(),
             chat_open: self.chat_visible(),
             terminal_open: self.show_terminal && self.terminal.is_some(),
             window: Some(SavedWindow {
@@ -122,8 +123,18 @@ impl Workbench {
             "git" if self.workspace.is_some() => self.show_source_control(window, cx),
             _ => {}
         }
+        for id in &s.chats {
+            if let Some(c) = self.chats.iter().find(|c| c.id == *id) {
+                self.open_chats.push(super::chat_tabs::ChatTab {
+                    id: Some(c.id),
+                    title: c.title.clone(),
+                });
+            }
+        }
         if let Some(id) = s.chat.filter(|id| self.chats.iter().any(|c| c.id == *id)) {
             self.select_chat(id, window, cx);
+            // The new chat the app starts with is not needed then.
+            self.close_chat_tab(None, window, cx);
         }
         if s.chat_open {
             self.show_chat_pane();

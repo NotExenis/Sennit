@@ -1,5 +1,5 @@
 //! Chat logic: sending, resuming vs. replaying, agent events, retry.
-use super::{ActiveRun, ChangeRow, Queued, Screen, Status, ToolCard, Workbench};
+use super::{ActiveRun, ChangeRow, Queued, Status, ToolCard, Workbench};
 use crate::bridge;
 use agents::transcript::{self, Speaker, Turn};
 use agents::{AgentEvent, RunRequest};
@@ -26,56 +26,16 @@ impl Workbench {
         };
     }
 
-    pub(crate) fn new_chat(&mut self, cx: &mut Context<Self>) {
-        self.current = None;
-        self.editing = None;
-        self.messages.clear();
-        self.chat_visible = CHAT_WINDOW;
-        self.screen = Screen::Workbench;
-        self.show_chat_pane();
-        self.notice.clear();
-        cx.notify();
-    }
-
-    pub(crate) fn select_chat(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
-        self.current = Some(id);
-        self.editing = None;
-        self.chat_visible = CHAT_WINDOW;
-        self.screen = Screen::Workbench;
-        self.show_chat_pane();
-        self.notice.clear();
-        self.reload_messages();
-        // Default the picker to whichever account answered last.
-        let last = self
-            .messages
-            .iter()
-            .rev()
-            .find(|m| m.role == Role::Assistant)
-            .and_then(|m| m.account_id);
-        if let Some(a) = last {
-            if self
-                .accounts
-                .iter()
-                .any(|r| r.account.id == a && r.status == Status::Ready)
-            {
-                self.selected = Some(a);
-            }
-        }
-        self.scroll_chat_to_end(window);
-        cx.notify();
-    }
-
-    pub(crate) fn delete_chat(&mut self, id: i64, cx: &mut Context<Self>) {
+    pub(crate) fn delete_chat(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
+        self.runs.remove(&id);
         self.queued.retain(|q| q.chat_id != id);
-        if self.run.as_ref().is_some_and(|r| r.chat_id == id) {
-            self.run = None;
-        }
+        self.close_chat_tab(Some(id), window, cx);
+        self.parked.remove(&Some(id));
+        self.approvals.remove(&id);
+        self.grants.remove(&id);
+        self.changes.remove(&id);
+        self.unread.remove(&id);
         let _ = self.db.delete_chat(id);
-        if self.current == Some(id) {
-            self.current = None;
-            self.editing = None;
-            self.messages.clear();
-        }
         self.refresh_chats(cx);
     }
 
@@ -244,11 +204,15 @@ impl Workbench {
         let text = self.chat_input.read(cx).value().trim().to_string();
         if is_clear_command(&text) {
             // Like `/clear` in the Claude CLI: start over. The old chat stays in the Chats list.
-            self.run = None;
+            self.stop(cx);
             self.attachments.clear();
             self.chat_input
                 .update(cx, |s, cx| s.set_value("", window, cx));
-            self.new_chat(cx);
+            let old = self.current;
+            self.new_chat(window, cx);
+            if old.is_some() {
+                self.close_chat_tab(old, window, cx);
+            }
             return;
         }
         if is_usage_command(&text) {
@@ -262,12 +226,12 @@ impl Workbench {
         if text.is_empty() || self.mounting {
             return;
         }
-        if self.run.is_some() {
+        if self.run_here().is_some() {
             self.hold_message(text, now, window, cx);
             return;
         }
         let files = self.attachments.clone();
-        if self.dispatch(text, &files, window, cx) {
+        if self.dispatch(self.current, text, &files, window, cx) {
             self.attachments.clear();
             self.chat_input
                 .update(cx, |s, cx| s.set_value("", window, cx));
@@ -283,8 +247,6 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         let Some(chat_id) = self.current else {
-            self.notice = "Wait for the reply to finish, or stop it.".into();
-            cx.notify();
             return;
         };
         let q = Queued {
@@ -305,17 +267,12 @@ impl Workbench {
     /// Gets `q` to the agent now: into the running turn when the CLI takes messages (Claude),
     /// otherwise by stopping the reply and sending it as the next prompt.
     pub(crate) fn steer(&mut self, q: Queued, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(run) = self.run.as_mut() else {
+        let Some(run) = self.runs.get_mut(&q.chat_id) else {
             // Nothing running any more: just send it.
             self.queued.insert(0, q);
             self.send_queued(0, window, cx);
             return;
         };
-        if run.chat_id != q.chat_id {
-            self.notice = "The running reply belongs to another chat; this message waits.".into();
-            self.queued.push(q);
-            return;
-        }
         if q.text.starts_with('/') {
             // The CLI expands commands, so they cannot be followed into a running turn.
             self.notice = "Commands like /skill wait until the reply finishes.".into();
@@ -328,35 +285,31 @@ impl Workbench {
                 return;
             }
         }
-        self.stop(cx);
-        if self.dispatch(q.text.clone(), &q.files, window, cx) {
+        self.stop_chat(q.chat_id, cx);
+        if self.dispatch(Some(q.chat_id), q.text.clone(), &q.files, window, cx) {
             return;
         }
         self.queued.insert(0, q);
     }
 
-    /// Sends queued message `i` as a new prompt, if no reply is running.
+    /// Sends queued message `i` as its chat's next prompt, if no reply is running there.
     pub(crate) fn send_queued(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if self.run.is_some() || self.mounting || i >= self.queued.len() {
+        if self.mounting || i >= self.queued.len() {
             return;
         }
-        if Some(self.queued[i].chat_id) != self.current {
+        if self.runs.contains_key(&self.queued[i].chat_id) {
             return;
         }
         let q = self.queued.remove(i);
-        if !self.dispatch(q.text.clone(), &q.files, window, cx) {
+        if !self.dispatch(Some(q.chat_id), q.text.clone(), &q.files, window, cx) {
             self.queued.insert(i, q);
         }
         cx.notify();
     }
 
-    /// After a reply finished normally: the next queued message of the open chat goes out.
-    fn send_next_queued(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(i) = self
-            .queued
-            .iter()
-            .position(|q| Some(q.chat_id) == self.current)
-        {
+    /// After a reply finished normally: the next queued message of that chat goes out.
+    fn send_next_queued(&mut self, chat_id: i64, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(i) = self.queued.iter().position(|q| q.chat_id == chat_id) {
             self.send_queued(i, window, cx);
         }
     }
@@ -378,46 +331,60 @@ impl Workbench {
         cx.notify();
     }
 
-    /// Starts a turn for a new user message in the open chat. False (with a notice) if it
-    /// could not be sent; nothing is stored then.
+    /// Starts a turn for a new user message in `chat` (`None`: the new chat on screen), which
+    /// may be in the background. False (with a notice) if it could not be sent; nothing is
+    /// stored then.
     fn dispatch(
         &mut self,
+        chat: Option<i64>,
         text: String,
         files: &[String],
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.run.is_some() || self.mounting {
+        if self.mounting || chat.is_some_and(|id| self.runs.contains_key(&id)) {
             return false;
         }
-        let Some(row) = self
-            .selected
-            .and_then(|id| self.accounts.iter().find(|r| r.account.id == id))
-        else {
-            self.notice = "Pick an account first (add one under Accounts).".into();
-            cx.notify();
-            return false;
+        let shown = chat == self.current;
+        let picked = match chat {
+            Some(id) => self.chat_account(id),
+            None => self.selected,
         };
-        if row.status != Status::Ready {
-            self.notice = format!("“{}” is not signed in.", row.account.name);
-            cx.notify();
-            return false;
-        }
-        let account = row.account.clone();
-        if let Some(msg) = self.skill_problem(&text, &account) {
-            self.notice = msg;
-            cx.notify();
-            return false;
-        }
+        let row = picked.and_then(|id| self.accounts.iter().find(|r| r.account.id == id));
+        let ready = match row {
+            None => Err("Pick an account first (add one under Accounts).".to_string()),
+            Some(r) if r.status != Status::Ready => {
+                Err(format!("“{}” is not signed in.", r.account.name))
+            }
+            Some(r) => match self.skill_problem(&text, &r.account) {
+                Some(msg) => Err(msg),
+                None => Ok(r.account.clone()),
+            },
+        };
+        let account = match ready {
+            Ok(a) => a,
+            Err(msg) => {
+                match chat {
+                    Some(id) => self.chat_notice(id, msg),
+                    None => self.notice = msg,
+                }
+                cx.notify();
+                return false;
+            }
+        };
 
-        if !self.apply_pending_edit(cx) {
+        if shown && !self.apply_pending_edit(cx) {
             return false;
         }
-        let chat_id = match self.current {
+        let chat_id = match chat {
             Some(id) => id,
             None => match self.db.create_chat(&title_from(&text)) {
                 Ok(chat) => {
                     self.current = Some(chat.id);
+                    if let Some(t) = self.open_chats.iter_mut().find(|t| t.id.is_none()) {
+                        t.id = Some(chat.id);
+                        t.title = chat.title;
+                    }
                     chat.id
                 }
                 Err(e) => {
@@ -428,19 +395,27 @@ impl Workbench {
             },
         };
 
-        let prior = self.messages.clone();
+        let _ = self.db.set_chat_account(chat_id, account.id);
+        let prior = if shown {
+            self.messages.clone()
+        } else {
+            self.db.messages(chat_id).unwrap_or_default()
+        };
         self.note_if_switched(chat_id, &prior, &account);
         let text = with_attachments(&text, files);
         match self.db.add_message(chat_id, Role::User, &text, None) {
-            Ok(m) => self.messages.push(m),
+            Ok(m) => self.show_message(m),
             Err(e) => {
-                self.notice = format!("Could not save message: {e}");
+                self.chat_notice(chat_id, format!("Could not save message: {e}"));
                 cx.notify();
                 return false;
             }
         }
-        self.notice.clear();
-        self.approval = None;
+        if shown {
+            self.notice.clear();
+        }
+        self.approvals.remove(&chat_id);
+        self.grants.remove(&chat_id);
         self.start_turn(chat_id, text, account, prior, window, cx);
         true
     }
@@ -452,7 +427,7 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (Some(chat_id), None, false) = (self.current, &self.run, self.mounting) else {
+        let (Some(chat_id), None, false) = (self.current, self.run_here(), self.mounting) else {
             return;
         };
         let Some(at) = unanswered(&self.messages) else {
@@ -473,7 +448,7 @@ impl Workbench {
             return;
         }
         let prior: Vec<ChatMessage> = self.messages[..at].to_vec();
-        self.selected = Some(account.id);
+        self.pick_account(account.id, cx);
         self.notice.clear();
         self.note_if_switched(chat_id, &prior, &account);
         self.start_turn(chat_id, text, account, prior, window, cx);
@@ -490,6 +465,13 @@ impl Workbench {
         let from = last.account_name.as_deref().unwrap_or("a removed account");
         let note = format!("Continued on “{}” (previously “{from}”)", account.name);
         if let Ok(m) = self.db.add_message(chat_id, Role::Note, &note, None) {
+            self.show_message(m);
+        }
+    }
+
+    /// Adds a stored message to the log, if its chat is the one on screen.
+    fn show_message(&mut self, m: ChatMessage) {
+        if self.current == Some(m.chat_id) {
             self.messages.push(m);
         }
     }
@@ -556,7 +538,7 @@ impl Workbench {
             transcript::build_prompt(&turns, &message, &budget)
         };
         let provider = account.provider;
-        let grants = std::mem::take(&mut self.grants);
+        let grants = self.grants.remove(&chat_id).unwrap_or_default();
         let mut allowed_tools = self.settings.allowed_tools.clone();
         // Approving a removal must not take the other commands' freedom away for that turn,
         // or every command after it would be asked about again.
@@ -583,8 +565,7 @@ impl Workbench {
             effort: self.model_prefs.get(provider).effort.clone(),
             images,
         };
-        self.changes.clear();
-        self.changes_chat = Some(chat_id);
+        self.changes.remove(&chat_id);
 
         let task = cx.spawn_in(window, async move |this, cx| {
             let started = {
@@ -595,7 +576,7 @@ impl Workbench {
                 Ok(mut run) => {
                     let input = run.input();
                     this.update(cx, |this, _| {
-                        if let Some(r) = this.run.as_mut().filter(|r| r.chat_id == chat_id) {
+                        if let Some(r) = this.runs.get_mut(&chat_id) {
                             r.input = input;
                         }
                     })
@@ -621,20 +602,24 @@ impl Workbench {
                 }
             }
         });
-        self.run = Some(ActiveRun {
+        self.runs.insert(
             chat_id,
-            account,
-            buf: String::new(),
-            session_id: None,
-            cwd,
-            tools: Vec::new(),
-            denied: Vec::new(),
-            input: None,
-            steered: Vec::new(),
-            _task: task,
-        });
+            ActiveRun {
+                account,
+                buf: String::new(),
+                session_id: None,
+                cwd,
+                tools: Vec::new(),
+                denied: Vec::new(),
+                input: None,
+                steered: Vec::new(),
+                _task: task,
+            },
+        );
         self.refresh_chats(cx);
-        self.scroll_chat_to_end(window);
+        if self.current == Some(chat_id) {
+            self.scroll_chat_to_end(window);
+        }
         cx.notify();
     }
 
@@ -646,14 +631,17 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.run.is_some() {
+        if self.run_here().is_some() || self.mounting {
             return;
         }
-        let Some(p) = self.approval.take() else {
+        let Some(chat_id) = self.current else {
+            return;
+        };
+        let Some(p) = self.approvals.remove(&chat_id) else {
             return;
         };
         if choice == Approval::Deny {
-            self.send_next_queued(window, cx);
+            self.send_next_queued(chat_id, window, cx);
             cx.notify();
             return;
         }
@@ -678,24 +666,21 @@ impl Workbench {
         self.apply_settings(window, cx);
         if p.worked_around && choice != Approval::Once {
             // Already done another way: only remember the answer for next time.
-            self.send_next_queued(window, cx);
+            self.send_next_queued(chat_id, window, cx);
             cx.notify();
             return;
         }
         // Rules that only apply to this turn (removals, or commands too odd to save).
-        self.grants = super::Grants {
-            removals: p
-                .denials
-                .iter()
-                .filter(|d| d.is_removal())
-                .map(|d| d.detail.clone())
-                .collect(),
+        let removals = p.denials.iter().filter(|d| d.is_removal());
+        let grants = super::Grants {
+            removals: removals.map(|d| d.detail.clone()).collect(),
             rules,
         };
+        self.grants.insert(chat_id, grants);
         let prior = self.messages.clone();
         self.notice.clear();
         self.start_turn(
-            p.chat_id,
+            chat_id,
             resume_prompt(&p.denials),
             p.account,
             prior,
@@ -704,13 +689,20 @@ impl Workbench {
         );
     }
 
+    /// Stops the reply of the chat on screen.
     pub(crate) fn stop(&mut self, cx: &mut Context<Self>) {
-        if let Some(run) = self.run.take() {
+        if let Some(id) = self.current {
+            self.stop_chat(id, cx);
+        }
+    }
+
+    fn stop_chat(&mut self, chat_id: i64, cx: &mut Context<Self>) {
+        if let Some(run) = self.runs.remove(&chat_id) {
             self.requeue_unread(run.steered);
-            self.save_tools(run.chat_id, &run.tools);
+            self.save_tools(chat_id, &run.tools);
             if !run.buf.is_empty() {
                 let content = format!("{}\n\n[stopped]", run.buf);
-                self.save_assistant(run.chat_id, &run.account, &content, cx);
+                self.save_assistant(chat_id, &run.account, &content, cx);
             }
         }
         cx.notify();
@@ -722,9 +714,7 @@ impl Workbench {
             let mark = if t.ok == Some(false) { " (failed)" } else { "" };
             let line = format!("{}{mark}", t.summary);
             if let Ok(m) = self.db.add_message(chat_id, Role::Tool, &line, None) {
-                if self.current == Some(chat_id) {
-                    self.messages.push(m);
-                }
+                self.show_message(m);
             }
         }
     }
@@ -749,12 +739,10 @@ impl Workbench {
             .add_message(chat_id, Role::Assistant, content, Some(account))
         {
             Ok(m) => {
-                if self.current == Some(chat_id) {
-                    self.messages.push(m);
-                }
+                self.show_message(m);
                 self.refresh_chats(cx);
             }
-            Err(e) => self.notice = format!("Could not save reply: {e}"),
+            Err(e) => self.chat_notice(chat_id, format!("Could not save reply: {e}")),
         }
     }
 
@@ -765,14 +753,17 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let follow = self.near_bottom();
+        let shown = self.current == Some(chat_id);
+        let follow = shown && self.near_bottom();
+        // Text streaming into a chat that is not on screen changes nothing there.
+        let redraw = shown || !matches!(ev, AgentEvent::TextDelta(_));
         let mount_pair = self.mount.as_ref().map(|m| {
             (
                 m.path.to_string_lossy().into_owned(),
                 m.remote_root.to_string_lossy().into_owned(),
             )
         });
-        let Some(run) = self.run.as_mut().filter(|r| r.chat_id == chat_id) else {
+        let Some(run) = self.runs.get_mut(&chat_id) else {
             return;
         };
         match ev {
@@ -802,7 +793,7 @@ impl Workbench {
                     t.ok = Some(!is_error);
                 }
                 if let Some(change) = change {
-                    self.apply_change(change, window, cx);
+                    self.apply_change(chat_id, change, window, cx);
                 }
             }
             AgentEvent::Denied(list) => {
@@ -825,9 +816,8 @@ impl Workbench {
                         self.save_assistant(chat_id, &account, &buf, cx);
                     }
                     match self.db.add_message(chat_id, Role::User, &q.content(), None) {
-                        Ok(m) if self.current == Some(chat_id) => self.messages.push(m),
-                        Ok(_) => {}
-                        Err(e) => self.notice = format!("Could not save message: {e}"),
+                        Ok(m) => self.show_message(m),
+                        Err(e) => self.chat_notice(chat_id, format!("Could not save message: {e}")),
                     }
                 }
             }
@@ -852,20 +842,24 @@ impl Workbench {
                 session_id,
                 ..
             } => {
-                let Some(mut run) = self.run.take() else {
+                let Some(mut run) = self.runs.remove(&chat_id) else {
                     return;
                 };
+                if !shown {
+                    self.unread.insert(chat_id);
+                }
                 self.requeue_unread(std::mem::take(&mut run.steered));
                 // A reply changes the account's usage: read the real number again.
                 self.refresh_usage(Some(run.account.id), window, cx);
                 self.save_tools(chat_id, &run.tools);
                 if is_error {
                     self.save_partial(chat_id, &run.account, &run.buf, cx);
-                    self.notice = if text.is_empty() {
+                    let msg = if text.is_empty() {
                         "The assistant reported an error.".into()
                     } else {
                         text
                     };
+                    self.chat_notice(chat_id, msg);
                 } else {
                     // Everything it wrote, not only the final block (Claude's result holds just
                     // the text after the last tool call).
@@ -879,38 +873,44 @@ impl Workbench {
                         let cwd = run.cwd.to_string_lossy();
                         let _ = self.db.set_session(chat_id, run.account.id, &sid, &cwd);
                         if !run.denied.is_empty() && run.account.provider == Provider::Claude {
-                            self.approval = Some(super::PendingApproval {
-                                chat_id,
+                            let approval = super::PendingApproval {
                                 account: run.account.clone(),
                                 worked_around: worked_around(&run.tools, &run.denied),
                                 denials: run.denied.clone(),
-                            });
+                            };
+                            self.approvals.insert(chat_id, approval);
                         }
                     }
-                    if self.approval.is_none() {
-                        self.send_next_queued(window, cx);
+                    if !self.approvals.contains_key(&chat_id) {
+                        self.send_next_queued(chat_id, window, cx);
                     }
                 }
             }
             AgentEvent::Error(e) => {
-                if let Some(run) = self.run.take() {
+                if let Some(run) = self.runs.remove(&chat_id) {
                     self.requeue_unread(run.steered);
                     self.save_tools(chat_id, &run.tools);
                     self.save_partial(chat_id, &run.account, &run.buf, cx);
                 }
-                self.notice = e;
+                if !shown {
+                    self.unread.insert(chat_id);
+                }
+                self.chat_notice(chat_id, e);
             }
         }
         if follow {
             self.scroll_chat_to_end(window);
         }
-        cx.notify();
+        if redraw {
+            cx.notify();
+        }
     }
 
     // ---- agent changes ----
 
     fn apply_change(
         &mut self,
+        chat_id: i64,
         change: agents::FileChange,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -918,14 +918,15 @@ impl Workbench {
         let mut change = change;
         change.path = self.agent_to_workspace(&change.path);
         let path = change.path.clone();
-        match self.changes.iter_mut().find(|c| c.path == path) {
+        let rows = self.changes.entry(chat_id).or_default();
+        match rows.iter_mut().find(|c| c.path == path) {
             Some(row) => {
                 row.diff.extend(change.diff);
                 row.hunks
                     .extend(change.hunks.into_iter().map(|h| (h, false)));
                 row.reverted = false;
             }
-            None => self.changes.push(ChangeRow {
+            None => rows.push(ChangeRow {
                 path: path.clone(),
                 original: change.original,
                 created: change.created,
@@ -947,7 +948,11 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some((path, h)) = self.changes.get(row).filter(|c| !c.reverted).and_then(|c| {
+        let Some(chat_id) = self.current else {
+            return;
+        };
+        let change = self.shown_changes().get(row).filter(|c| !c.reverted);
+        let Some((path, h)) = change.and_then(|c| {
             Some((
                 c.path.clone(),
                 c.hunks.get(hunk).filter(|h| !h.1)?.0.clone(),
@@ -989,8 +994,8 @@ impl Workbench {
                     // while the file was being written.
                     if let Some(h) = this
                         .changes
-                        .iter_mut()
-                        .find(|c| c.path == path)
+                        .get_mut(&chat_id)
+                        .and_then(|rows| rows.iter_mut().find(|c| c.path == path))
                         .and_then(|c| c.hunks.iter_mut().find(|(x, done)| !done && *x == undone))
                     {
                         h.1 = true;
@@ -1013,7 +1018,10 @@ impl Workbench {
     }
 
     pub(crate) fn revert_change(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(row) = self.changes.get(i).filter(|c| !c.reverted) else {
+        let Some(chat_id) = self.current else {
+            return;
+        };
+        let Some(row) = self.shown_changes().get(i).filter(|c| !c.reverted) else {
             return;
         };
         if self.tabs.iter().any(|t| t.path == row.path && t.dirty) {
@@ -1033,10 +1041,27 @@ impl Workbench {
             return;
         }
         let (path, original) = (row.path.clone(), row.original.clone());
+        // Putting the whole file back would also undo what another chat did to it since:
+        // take out only this chat's parts then.
+        let parts: Vec<agents::Hunk> = if changed_elsewhere(&self.changes, chat_id, &path) {
+            let kept = row.hunks.iter().filter(|(_, done)| !done);
+            kept.map(|(h, _)| h.clone()).collect()
+        } else {
+            Vec::new()
+        };
         let remote = self.remote.clone();
         cx.spawn_in(window, async move |this, cx| {
             let p = path.clone();
             let res = bridge::run(async move {
+                let original = if parts.is_empty() {
+                    original
+                } else {
+                    let (mut text, _) = super::files::read_text(remote.clone(), &p).await?;
+                    for h in parts.iter().rev() {
+                        text = h.revert_in(&text).map_err(str::to_owned)?;
+                    }
+                    Some(text)
+                };
                 if let Some(r) = remote {
                     let ps = p.to_string_lossy().into_owned();
                     return match original {
@@ -1063,7 +1088,8 @@ impl Workbench {
             .and_then(|r| r);
             this.update_in(cx, |this, window, cx| match res {
                 Ok(()) => {
-                    if let Some(c) = this.changes.iter_mut().find(|c| c.path == path) {
+                    let rows = this.changes.get_mut(&chat_id);
+                    if let Some(c) = rows.and_then(|r| r.iter_mut().find(|c| c.path == path)) {
                         c.reverted = true;
                         c.show_diff = false;
                     }
@@ -1088,12 +1114,24 @@ impl Workbench {
 /// made every click in the app slower.
 pub(crate) const CHAT_WINDOW: usize = 24;
 
-/// Ends a reply that an error cut short (it still counts as unanswered).
+/// Whether a chat other than `chat_id` also changed `path` in its latest turn.
+fn changed_elsewhere(
+    changes: &std::collections::HashMap<i64, Vec<ChangeRow>>,
+    chat_id: i64,
+    path: &std::path::Path,
+) -> bool {
+    changes
+        .iter()
+        .filter(|(id, _)| **id != chat_id)
+        .any(|(_, rows)| rows.iter().any(|c| c.path == path && !c.reverted))
+}
+
 /// Puts `first` in front of `queue`, keeping both orders.
 pub(crate) fn put_first(queue: &mut Vec<Queued>, first: Vec<Queued>) {
     queue.splice(0..0, first);
 }
 
+/// Ends a reply that an error cut short (it still counts as unanswered).
 const CUT_SHORT: &str = "\n\n[stopped by an error]";
 
 /// The last user message, if nothing answered it: after it come only tool cards, notes, or
@@ -1453,6 +1491,27 @@ mod tests {
             with_file.content(),
             with_attachments("look", &with_file.files)
         );
+    }
+
+    #[core::prelude::v1::test]
+    fn sees_when_another_chat_changed_the_same_file() {
+        let row = |path: &str, reverted| ChangeRow {
+            path: path.into(),
+            original: None,
+            created: false,
+            diff: vec![],
+            hunks: vec![],
+            show_diff: false,
+            reverted,
+        };
+        let mut changes = std::collections::HashMap::new();
+        changes.insert(1, vec![row("/a", false), row("/b", false)]);
+        changes.insert(2, vec![row("/b", true), row("/c", false)]);
+        let elsewhere = |chat, p: &str| changed_elsewhere(&changes, chat, std::path::Path::new(p));
+        assert!(!elsewhere(1, "/a"));
+        assert!(elsewhere(2, "/a"));
+        assert!(!elsewhere(1, "/b"), "undone changes do not count");
+        assert!(elsewhere(2, "/b"));
     }
 
     #[core::prelude::v1::test]

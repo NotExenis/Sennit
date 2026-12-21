@@ -277,6 +277,7 @@ impl Workbench {
                     .on_click(
                         cx.listener(move |this, _, window, cx| this.select_chat(id, window, cx)),
                     )
+                    .children(self.chat_mark(Some(id), &theme))
                     .child(
                         div()
                             .flex_1()
@@ -291,11 +292,10 @@ impl Workbench {
                             .child(
                                 icon_button(("del", id as usize), IconName::Trash, "Delete chat")
                                     .xsmall()
-                                    .on_click(
-                                        cx.listener(move |this, _, _w, cx| {
-                                            this.delete_chat(id, cx)
-                                        }),
-                                    ),
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        cx.stop_propagation();
+                                        this.delete_chat(id, window, cx)
+                                    })),
                             ),
                     ),
             );
@@ -309,7 +309,7 @@ impl Workbench {
                     "Chats",
                     div().flex().items_center().child(
                         icon_button("new-chat", IconName::Plus, "New chat")
-                            .on_click(cx.listener(|this, _, _w, cx| this.new_chat(cx))),
+                            .on_click(cx.listener(|this, _, window, cx| this.new_chat(window, cx))),
                     ),
                     &theme,
                 ),

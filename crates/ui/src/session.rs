@@ -39,6 +39,8 @@ pub struct Session {
     /// "files", "search", "git" or "chats".
     pub sidebar: String,
     pub chat: Option<i64>,
+    /// Chats open as tabs, in order.
+    pub chats: Vec<i64>,
     pub chat_open: bool,
     pub terminal_open: bool,
     pub window: Option<SavedWindow>,
@@ -58,6 +60,7 @@ impl Session {
             "expanded": self.expanded,
             "sidebar": self.sidebar,
             "chat": self.chat,
+            "chats": self.chats,
             "chat_open": self.chat_open,
             "terminal_open": self.terminal_open,
             "window": self.window.map(|w| json!({
@@ -112,6 +115,10 @@ impl Session {
                 .unwrap_or_default(),
             sidebar: str_of(&v["sidebar"]).unwrap_or_default(),
             chat: v["chat"].as_i64(),
+            chats: v["chats"]
+                .as_array()
+                .map(|a| a.iter().filter_map(Value::as_i64).take(MAX_TABS).collect())
+                .unwrap_or_default(),
             chat_open: v["chat_open"].as_bool().unwrap_or(false),
             terminal_open: v["terminal_open"].as_bool().unwrap_or(false),
             window,
@@ -154,6 +161,7 @@ mod tests {
             expanded: vec!["/home/u/proj".into(), "/home/u/proj/src".into()],
             sidebar: "git".into(),
             chat: Some(7),
+            chats: vec![3, 7],
             chat_open: true,
             terminal_open: true,
             window: Some(SavedWindow {

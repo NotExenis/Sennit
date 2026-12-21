@@ -66,6 +66,17 @@ impl Workbench {
         if self.mounting {
             return;
         }
+        // Mounting drops the old mount, which another chat's agent may still be working in.
+        if let Some(m) = self.mount.as_ref() {
+            if self.runs.values().any(|r| r.cwd == m.path) {
+                self.notice =
+                    "Another chat is still working in the server folder that was open before. \
+                    Wait for it or stop it, then press Retry."
+                        .into();
+                cx.notify();
+                return;
+            }
+        }
         self.mounting = true;
         self.mount = None; // unmounts a stale or different mount first
         self.notice = format!("Mounting {} for the AI…", session.label());

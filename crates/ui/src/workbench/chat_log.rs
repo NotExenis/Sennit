@@ -62,7 +62,7 @@ impl Render for ChatLog {
         // Copy what is needed so the workbench is not borrowed while building elements.
         let (messages, first, streaming, show_tools, chat_font, busy, last_is_reply) = {
             let wb = wb.read(cx);
-            let busy = wb.run.is_some();
+            let busy = wb.run_here().is_some();
             // Regenerate only when the chat ends in a reply to its last question.
             let last_is_reply = wb
                 .messages
@@ -72,19 +72,15 @@ impl Render for ChatLog {
                 .is_some_and(|m| m.role == Role::Assistant);
             let first = wb.messages.len().saturating_sub(wb.chat_visible);
             let show_tools = wb.settings.bool("show_tool_calls");
-            let streaming = wb
-                .run
-                .as_ref()
-                .filter(|r| Some(r.chat_id) == wb.current)
-                .map(|r| Streaming {
-                    account: r.account.name.clone(),
-                    buf: r.buf.clone(),
-                    tools: r
-                        .tools
-                        .iter()
-                        .map(|t| (t.summary.clone(), t.ok, t.at))
-                        .collect(),
-                });
+            let streaming = wb.run_here().map(|r| Streaming {
+                account: r.account.name.clone(),
+                buf: r.buf.clone(),
+                tools: r
+                    .tools
+                    .iter()
+                    .map(|t| (t.summary.clone(), t.ok, t.at))
+                    .collect(),
+            });
             (
                 wb.messages[first..].to_vec(),
                 first,
@@ -319,11 +315,7 @@ impl Workbench {
             theme.font_size
         )
         .hash(&mut h);
-        if let Some(run) = self
-            .run
-            .as_ref()
-            .filter(|r| Some(r.chat_id) == self.current)
-        {
+        if let Some(run) = self.run_here() {
             run.account.name.hash(&mut h);
             run.buf.len().hash(&mut h);
             run.tools.len().hash(&mut h);

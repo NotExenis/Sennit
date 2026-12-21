@@ -210,8 +210,9 @@ impl Workbench {
     }
 
     pub(crate) fn remove_account(&mut self, id: i64, cx: &mut Context<Self>) {
-        if self.run.as_ref().is_some_and(|r| r.account.id == id) {
-            self.notice = "Stop the running reply before removing its account.".into();
+        if self.runs.values().any(|r| r.account.id == id) {
+            self.notice =
+                "Stop the replies running on this account before removing its account.".into();
             cx.notify();
             return;
         }

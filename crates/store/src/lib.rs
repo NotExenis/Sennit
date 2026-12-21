@@ -195,6 +195,17 @@ impl Db {
                 [],
             )?;
         }
+        let has_account = self
+            .conn
+            .prepare("SELECT 1 FROM pragma_table_info('chats') WHERE name = 'account_id'")?
+            .exists([])?;
+        if !has_account {
+            self.conn.execute(
+                "ALTER TABLE chats ADD COLUMN account_id INTEGER
+                 REFERENCES accounts(id) ON DELETE SET NULL",
+                [],
+            )?;
+        }
         Ok(())
     }
 
@@ -314,6 +325,27 @@ impl Db {
             })
         })?;
         Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
+    /// The account picked for a chat, if one was (and it still exists).
+    pub fn chat_account(&self, chat_id: i64) -> Result<Option<i64>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT account_id FROM chats WHERE id = ?1")?;
+        let mut rows = stmt.query(params![chat_id])?;
+        Ok(match rows.next()? {
+            Some(r) => r.get(0)?,
+            None => None,
+        })
+    }
+
+    /// Remembers which account a chat uses. Does not count as activity in the chat.
+    pub fn set_chat_account(&self, chat_id: i64, account_id: i64) -> Result<()> {
+        self.conn.execute(
+            "UPDATE chats SET account_id = ?2 WHERE id = ?1",
+            params![chat_id, account_id],
+        )?;
+        Ok(())
     }
 
     pub fn delete_chat(&self, id: i64) -> Result<()> {
@@ -523,6 +555,24 @@ mod tests {
     }
 
     #[test]
+    fn each_chat_keeps_its_own_account() {
+        let db = Db::open_in_memory().unwrap();
+        let a = db.add_account("a", Provider::Claude, "/x/a").unwrap();
+        let b = db.add_account("b", Provider::Codex, "/x/b").unwrap();
+        let one = db.create_chat("one").unwrap();
+        let two = db.create_chat("two").unwrap();
+        assert_eq!(db.chat_account(one.id).unwrap(), None);
+        db.set_chat_account(one.id, a.id).unwrap();
+        db.set_chat_account(two.id, b.id).unwrap();
+        assert_eq!(db.chat_account(one.id).unwrap(), Some(a.id));
+        assert_eq!(db.chat_account(two.id).unwrap(), Some(b.id));
+        db.remove_account(a.id).unwrap();
+        assert_eq!(db.chat_account(one.id).unwrap(), None);
+        assert_eq!(db.list_chats().unwrap().len(), 2);
+        assert_eq!(db.chat_account(999).unwrap(), None);
+    }
+
+    #[test]
     fn ssh_hosts_crud_and_unique() {
         let db = Db::open_in_memory().unwrap();
         let id = db.add_ssh_host("me@h:22").unwrap();
@@ -714,6 +764,8 @@ mod tests {
         let db = Db::init(conn).unwrap();
         let a = db.add_account("a", Provider::Claude, "/x").unwrap();
         let chat = db.create_chat("t").unwrap();
+        db.set_chat_account(chat.id, a.id).unwrap();
+        assert_eq!(db.chat_account(chat.id).unwrap(), Some(a.id));
         db.set_session(chat.id, a.id, "s", "/w").unwrap();
         assert_eq!(
             db.get_session(chat.id, a.id, "/w").unwrap().as_deref(),

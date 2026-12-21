@@ -43,7 +43,8 @@ history** across all of them, switching explicitly whenever you like.
   the last closed one. Images open in a viewer tab, and Latin-1 (Windows-1252) and UTF-16 files
   open and are saved back in their own encoding.
 - **AI chat**: streaming replies, tool-call cards, diffs and one-click revert of what the
-  agent changed, usage meters, retry on another account, and an account switch that replays a
+  agent changed, several chats at once in tabs (each with its own account, draft and running
+  reply), usage meters, retry on another account, and an account switch that replays a
   condensed transcript so the new account has the context. Pick the model for each provider,
   and the effort level for Claude and OpenAI, right in the composer. Paste a screenshot or
   image into the chat and Claude or OpenAI sees it. Edit and resend an earlier message,
