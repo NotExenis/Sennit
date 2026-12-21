@@ -24,6 +24,12 @@ history** across all of them, switching explicitly whenever you like.
 > The app was called `claude-ide` before; the release files and the data folder still use
 > that name.
 
+## See it in action
+
+<p align="center">
+  <img src="docs/screenshots/demo.gif" alt="Sennit starting up: opening a Rust file from the file tree, asking the chat a question on one account, then continuing the same chat on a second account" width="900">
+</p>
+
 ## What it does
 
 - **Editor**: tree-sitter highlighting for ~17 languages, tabs, find, file tree with a
