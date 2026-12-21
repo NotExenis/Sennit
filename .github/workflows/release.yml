@@ -135,6 +135,11 @@ jobs:
   publish:
     name: draft release
     needs: [version, linux, windows, macos]
+    # GitHub's macOS runners are often unavailable (the job is cancelled after waiting for one).
+    # Linux and Windows must build; without the dmg the release goes out with a warning.
+    if: >-
+      ${{ always() && needs.version.result == 'success' && needs.linux.result == 'success'
+      && needs.windows.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -159,6 +164,9 @@ jobs:
             [ -f "$f" ] || { echo "::warning::no $f to copy"; continue; }
             cp "$f" "claude-ide-${f#sennit-}"
           done
+      - name: Note a missing macOS build
+        if: needs.macos.result != 'success'
+        run: echo "::warning::the macOS job did not finish (${{ needs.macos.result }}), so this release has no dmg"
       - name: Checksums
         run: cd assets && sha256sum * > SHA256SUMS && cat SHA256SUMS
       - name: Sign the checksums (the app only installs updates signed with this key)
