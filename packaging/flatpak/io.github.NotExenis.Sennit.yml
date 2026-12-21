@@ -54,8 +54,8 @@ modules:
       - install -Dm644 -t /app/share/doc/claude-ide share/doc/claude-ide/*
     sources:
       - type: archive
-        url: https://github.com/NotExenis/Sennit/releases/download/v0.1.11/claude-ide-0.1.11-linux-x86_64.tar.gz
-        sha256: abca130beb5a6df5242b4cdf11f22a46b5e8e04d46532f016c41bf5db616786c
+        url: https://github.com/NotExenis/Sennit/releases/download/v0.1.12/claude-ide-0.1.12-linux-x86_64.tar.gz
+        sha256: 1d3c2e449e336e29d7fbd00e879a8cf5c1e58cb07287961eaae140a62587b667
         only-arches: [x86_64]
         x-checker-data:
           type: json
