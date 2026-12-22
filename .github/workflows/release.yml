@@ -107,9 +107,17 @@ jobs:
             dist/*-windows-x64.zip
 
   macos:
-    name: app + dmg (macOS)
+    name: app + dmg (${{ matrix.runner }})
     needs: version
-    runs-on: macos-latest
+    # GitHub is often short of Apple Silicon machines and cancels a job that got none within 15
+    # minutes. So several kinds are asked for, one of them Intel. Each builds the same universal
+    # app and the release takes one of them; it is fine when the others fail.
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-26, macos-26-intel, macos-15]
+    continue-on-error: true
+    runs-on: ${{ matrix.runner }}
     env:
       MACOSX_DEPLOYMENT_TARGET: '11.0'
     steps:
@@ -129,14 +137,14 @@ jobs:
         run: packaging/macos/build-app.sh ui-universal "${{ needs.version.outputs.version }}" dist
       - uses: actions/upload-artifact@v4
         with:
-          name: macos
+          name: macos-${{ matrix.runner }}
           path: dist/*.dmg
+          if-no-files-found: error
 
   publish:
     name: draft release
     needs: [version, linux, windows, macos]
-    # GitHub's macOS runners are often unavailable (the job is cancelled after waiting for one).
-    # Linux and Windows must build; without the dmg the release goes out with a warning.
+    # Linux and Windows must build; without any dmg the draft is made with a warning.
     if: >-
       ${{ always() && needs.version.result == 'success' && needs.linux.result == 'success'
       && needs.windows.result == 'success' }}
@@ -150,8 +158,22 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
+          pattern: '{linux,windows}'
           path: assets
           merge-multiple: true
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: macos-*
+          path: mac
+      - name: Take one macOS build
+        run: |
+          dmg=$(find mac -name '*.dmg' 2>/dev/null | sort | head -1)
+          if [ -n "$dmg" ]; then
+            echo "using $dmg"
+            cp "$dmg" assets/
+          else
+            echo "::warning::no macOS machine finished a build, so this release has no dmg"
+          fi
       # 0.1.12 and older look for updates under the app's old name. Copies, so they are in the
       # signed checksums too. Drop this step once nobody updates from those versions any more.
       - name: Copies under the old name
@@ -164,9 +186,6 @@ jobs:
             [ -f "$f" ] || { echo "::warning::no $f to copy"; continue; }
             cp "$f" "claude-ide-${f#sennit-}"
           done
-      - name: Note a missing macOS build
-        if: needs.macos.result != 'success'
-        run: echo "::warning::the macOS job did not finish (${{ needs.macos.result }}), so this release has no dmg"
       - name: Checksums
         run: cd assets && sha256sum * > SHA256SUMS && cat SHA256SUMS
       - name: Sign the checksums (the app only installs updates signed with this key)
