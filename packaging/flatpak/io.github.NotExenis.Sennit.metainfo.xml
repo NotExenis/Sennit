@@ -74,6 +74,9 @@
   </supports>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.1.17" date="2026-12-22">
+      <url type="details">https://github.com/NotExenis/Sennit/releases/tag/v0.1.17</url>
+    </release>
     <release version="0.1.16" date="2026-12-21">
       <url type="details">https://github.com/NotExenis/Sennit/releases/tag/v0.1.16</url>
     </release>
