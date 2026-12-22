@@ -105,9 +105,6 @@ impl Workbench {
                 };
                 run.subagents.insert(id, chat);
                 let _ = self.db.set_chat_account(chat, account.id);
-                if !prompt.is_empty() {
-                    let _ = self.db.add_message(chat, Role::User, prompt, None);
-                }
                 // Unfold for the first one only, so folding it again lasts.
                 if run.subagents.len() == 1 {
                     self.open_groups.insert(chat_id);
@@ -121,6 +118,9 @@ impl Workbench {
             tools: Vec::new(),
             said: String::new(),
         });
+        if !prompt.is_empty() {
+            self.add_sub_message(chat, Role::User, prompt, None);
+        }
         self.refresh_chats(cx);
     }
 

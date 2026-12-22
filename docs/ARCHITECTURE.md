@@ -157,7 +157,11 @@ original text for them, so they cannot be undone there). Subagents in the backgr
 reply: `process::Steering` then reports `TurnDone` instead of `Done` and keeps the CLI running,
 which replies again as they report back. The run ends once none is left. Meanwhile messages go
 straight to the main agent. Stopping the chat stops its subagents. `--forward-subagent-text` is
-only passed when `claude --help` lists it (`claude::probe`, at startup).
+only passed when `claude --help` lists it (`claude::probe`, at startup). A subagent is known by its
+task id, not by the call that started it: `SendMessage` gives a finished one more work under a new
+call id, while its messages keep the first one (also in a resumed session). One that is stopped still
+sends a message or two after its end; those are skipped. Either one taken for a new subagent would
+leave an empty chat and a run that never ends.
 
 A background command still running when a reply ends is cut off from its session. On the next message
 the resumed CLI first reports that as a turn of its own, with an empty `result` (`origin.kind` is

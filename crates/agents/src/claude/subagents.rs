@@ -1,14 +1,16 @@
 //! Subagents in the Claude CLI's output. Their messages carry `parent_tool_use_id` (the id of
 //! the `Agent` call that started them) and `task_*` system events tell when they start and end,
-//! which can be long after the main agent's reply. Unlike the rest of the parser this needs
-//! memory between lines.
+//! which can be long after the main agent's reply. A subagent given more work (`SendMessage`)
+//! starts again under the id of that call, while its messages keep the id of the `Agent` call,
+//! so each is known here by its task id. Unlike the rest of the parser this needs memory
+//! between lines.
 use super::{parse_line, tool_summary};
 use crate::event::{AgentEvent, FileChange};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
 /// What an `Agent` call asked for.
-#[derive(Default, Clone)]
+#[derive(Default)]
 struct Asked {
     title: String,
     kind: String,
@@ -17,9 +19,14 @@ struct Asked {
 
 #[derive(Default)]
 pub(super) struct Tracker {
+    /// By the id of the call. The entry stays, emptied, once the subagent has started.
     asked: HashMap<String, Asked>,
+    /// The subagent each `Agent` or `SendMessage` call started, by the id of the call.
+    by_call: HashMap<String, String>,
     /// Started and not ended.
     open: HashSet<String>,
+    /// Ended. One that is stopped still sends a message or two after its end.
+    ended: HashSet<String>,
     /// The CLI reports a subagent's edits without their diff, so it is made from the call.
     edits: HashMap<String, FileChange>,
     /// The CLI has begun on the prompt.
@@ -86,9 +93,13 @@ impl Tracker {
         }
     }
 
-    fn start(&mut self, id: &str, v: &Value) -> AgentEvent {
+    /// Subagent `id` starts on what `call` asked for.
+    fn start(&mut self, id: &str, call: &str, v: &Value) -> AgentEvent {
+        self.by_call.insert(call.to_string(), id.to_string());
+        self.ended.remove(id);
         self.open.insert(id.to_string());
-        let asked = self.asked.get(id).cloned().unwrap_or_default();
+        let asked = self.asked.get_mut(call).map(std::mem::take);
+        let asked = asked.unwrap_or_default();
         let or = |a: Option<String>, b: String| a.unwrap_or(b);
         AgentEvent::SubagentStarted {
             id: id.to_string(),
@@ -104,23 +115,40 @@ impl Tracker {
 
     /// `task_started` and `task_notification`. Other tasks (shell commands) are ignored.
     fn task(&mut self, v: &Value) -> Option<AgentEvent> {
-        let id = v["tool_use_id"].as_str()?;
+        let call = v["tool_use_id"].as_str();
+        let id = v["task_id"].as_str().or(call)?;
         if v["subtype"] == "task_started" {
-            return (v["task_type"] == "local_agent").then(|| self.start(id, v));
+            return (v["task_type"] == "local_agent")
+                .then(|| self.start(id, call.unwrap_or(id), v));
         }
-        self.open.remove(id).then(|| AgentEvent::SubagentDone {
+        self.end(id).then(|| AgentEvent::SubagentDone {
             id: id.to_string(),
             ok: v["status"] == "completed",
             report: text(&v["summary"]),
         })
     }
 
-    /// One message of subagent `id`.
-    fn step(&mut self, id: &str, v: &Value) -> Vec<AgentEvent> {
+    /// True if subagent `id` was at work until now.
+    fn end(&mut self, id: &str) -> bool {
+        let was_open = self.open.remove(id);
+        if was_open {
+            self.ended.insert(id.to_string());
+        }
+        was_open
+    }
+
+    /// One message of the subagent that `call` started.
+    fn step(&mut self, call: &str, v: &Value) -> Vec<AgentEvent> {
         let mut out = Vec::new();
+        // In a resumed session the call can be one of an earlier run.
+        let known = self.by_call.get(call).map(String::as_str);
+        let id = known.or(v["agent_id"].as_str()).unwrap_or(call).to_string();
+        if self.ended.contains(&id) {
+            return out;
+        }
         // A CLI that does not announce its subagents: the first message does.
-        if !self.open.contains(id) {
-            out.push(self.start(id, v));
+        if !self.open.contains(&id) {
+            out.push(self.start(&id, call, v));
         }
         let own = v["type"] == "assistant";
         for b in v["message"]["content"].as_array().into_iter().flatten() {
@@ -131,7 +159,7 @@ impl Tracker {
                 _ => None,
             };
             out.extend(ev.map(|event| AgentEvent::Subagent {
-                id: id.to_string(),
+                id: id.clone(),
                 event: Box::new(event),
             }));
         }
@@ -174,9 +202,14 @@ impl Tracker {
         blocks
             .filter(|b| b["type"] == "tool_result")
             .filter_map(|b| {
-                let id = b["tool_use_id"].as_str()?;
-                self.open.remove(id).then(|| AgentEvent::SubagentDone {
-                    id: id.to_string(),
+                let call = b["tool_use_id"].as_str()?;
+                // The answer to a `SendMessage` only says that it was delivered.
+                if !self.asked.contains_key(call) {
+                    return None;
+                }
+                let id = self.by_call.get(call)?.clone();
+                self.end(&id).then(|| AgentEvent::SubagentDone {
+                    id,
                     ok: b["is_error"] != true,
                     report: r["content"][0]["text"]
                         .as_str()
@@ -286,6 +319,53 @@ mod tests {
         let at = |f: fn(&AgentEvent) -> bool| evs.iter().position(f).unwrap();
         let first_reply = at(|e| matches!(e, AgentEvent::Done { .. }));
         assert!(first_reply < at(|e| matches!(e, AgentEvent::SubagentDone { .. })));
+    }
+
+    /// Starts, ends and (once each) steps, as `+`, `-` and `.` with the number of the subagent.
+    fn course(raw: &str) -> Vec<String> {
+        let mut ids: Vec<String> = Vec::new();
+        let mut out: Vec<String> = Vec::new();
+        for e in events(raw) {
+            let (mark, id) = match e {
+                AgentEvent::SubagentStarted { id, .. } => ('+', id),
+                AgentEvent::Subagent { id, .. } => ('.', id),
+                AgentEvent::SubagentDone { id, .. } => ('-', id),
+                _ => continue,
+            };
+            let n = ids.iter().position(|i| *i == id).unwrap_or_else(|| {
+                ids.push(id);
+                ids.len() - 1
+            });
+            let step = format!("{mark}{n}");
+            if out.last() != Some(&step) {
+                out.push(step);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn a_subagent_given_more_work_is_still_the_same_one() {
+        let raw = include_str!("../../tests/fixtures/claude_subagent_continued.jsonl");
+        assert_eq!(course(raw), ["+0", ".0", "-0", "+0", ".0", "-0"]);
+        let prompts: Vec<_> = events(raw)
+            .into_iter()
+            .filter_map(|e| match e {
+                AgentEvent::SubagentStarted { prompt, .. } => Some(prompt),
+                _ => None,
+            })
+            .collect();
+        assert!(prompts[0].starts_with("Read the file a.txt"));
+        assert!(prompts[1].starts_with("Run `sleep 12`"));
+        // Also when the run that started it is over.
+        let raw = include_str!("../../tests/fixtures/claude_subagent_continued_after_resume.jsonl");
+        assert_eq!(course(raw), ["+0", ".0", "-0"]);
+    }
+
+    #[test]
+    fn a_stopped_subagent_does_not_start_again() {
+        let raw = include_str!("../../tests/fixtures/claude_subagent_stopped.jsonl");
+        assert_eq!(course(raw), ["+0", ".0", "-0"]);
     }
 
     #[test]
