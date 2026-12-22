@@ -335,6 +335,7 @@ impl Workbench {
                 continue;
             };
             let _ = self.db.set_chat_account(chat.id, account.id);
+            let _ = self.db.set_chat_folder(chat.id, &group.folder);
             let dir = dir.to_string_lossy();
             let Ok(row) = self.db.add_attempt(group.id, chat.id, &account.name, &dir) else {
                 continue;

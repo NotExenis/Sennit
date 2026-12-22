@@ -249,7 +249,11 @@ impl Workbench {
                                 )),
                             ),
                     )
-                    .on_click(cx.listener(move |this, _, window, cx| {
+                    .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
+                        if ev.modifiers().secondary(cx) {
+                            this.new_window(Some(&open), cx);
+                            return;
+                        }
                         this.open_recent(open.clone(), window, cx);
                     })),
             );
@@ -258,7 +262,12 @@ impl Workbench {
     }
 
     /// Opens a folder from the recent list; drops it from the list if it is gone.
-    fn open_recent(&mut self, dir: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn open_recent(
+        &mut self,
+        dir: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let probe = dir.clone();
         let check = cx.background_spawn(async move { probe.is_dir() });
         cx.spawn_in(window, async move |this, cx| {
@@ -278,12 +287,23 @@ impl Workbench {
     }
 
     fn forget_recent(&mut self, path: &str, cx: &mut Context<Self>) {
-        self.recent.retain(|p| p != path);
+        self.change_recent(|list| list.retain(|p| p != path));
+        cx.notify();
+    }
+
+    pub(crate) fn read_recent(&self) -> Vec<String> {
+        let saved = self.db.get_setting(crate::recent::SETTING).ok().flatten();
+        saved.map_or_else(|| self.recent.clone(), |s| crate::recent::parse(&s))
+    }
+
+    /// Changes the list as it is saved now, since other windows add to it too.
+    pub(crate) fn change_recent(&mut self, change: impl FnOnce(&mut Vec<String>)) {
+        self.recent = self.read_recent();
+        change(&mut self.recent);
         let _ = self.db.set_setting(
             crate::recent::SETTING,
             &crate::recent::to_setting(&self.recent),
         );
-        cx.notify();
     }
 }
 

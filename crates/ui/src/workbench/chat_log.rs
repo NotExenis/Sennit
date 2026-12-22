@@ -34,6 +34,8 @@ struct Streaming {
     buf: String,
     /// Tool summary, state, and where in `buf` it happened.
     tools: Vec<(String, Option<bool>, usize)>,
+    /// Shown while there is nothing else.
+    idle: String,
 }
 
 /// The reply split at its tool calls: text before the first tool, between tools, and after
@@ -62,7 +64,8 @@ impl Render for ChatLog {
         // Copy what is needed so the workbench is not borrowed while building elements.
         let (messages, first, streaming, show_tools, chat_font, busy, last_is_reply) = {
             let wb = wb.read(cx);
-            let busy = wb.run_here().is_some();
+            // A subagent's chat is only read, so its messages cannot be edited either.
+            let busy = wb.run_here().is_some() || wb.shown_parent().is_some();
             // Regenerate only when the chat ends in a reply to its last question.
             let last_is_reply = wb
                 .messages
@@ -80,6 +83,23 @@ impl Render for ChatLog {
                     .iter()
                     .map(|t| (t.summary.clone(), t.ok, t.at))
                     .collect(),
+                idle: match wb.working_subagents(wb.current) {
+                    n if n > 0 && r.waiting => super::subagents::waiting_text(n),
+                    _ => "Thinking…".into(),
+                },
+            });
+            let streaming = streaming.or_else(|| {
+                let sub = wb.subs.get(&wb.current?)?;
+                Some(Streaming {
+                    account: sub.account.name.clone(),
+                    buf: String::new(),
+                    tools: sub
+                        .tools
+                        .iter()
+                        .map(|t| (t.summary.clone(), t.ok, 0))
+                        .collect(),
+                    idle: "Working…".into(),
+                })
             });
             (
                 wb.messages[first..].to_vec(),
@@ -153,7 +173,11 @@ impl Render for ChatLog {
                 }
             }
             if run.buf.trim().is_empty() && (run.tools.is_empty() || !show_tools) {
-                col = col.child(div().text_color(theme.muted_foreground).child("Thinking…"));
+                col = col.child(
+                    div()
+                        .text_color(theme.muted_foreground)
+                        .child(run.idle.clone()),
+                );
             }
             let body: AnyElement = col.into_any_element();
             log = log.child(bubble(
@@ -321,6 +345,12 @@ impl Workbench {
             run.tools.len().hash(&mut h);
             for t in &run.tools {
                 t.ok.hash(&mut h);
+            }
+            (run.waiting, self.working_subagents(self.current)).hash(&mut h);
+        } else if let Some(sub) = self.current.and_then(|id| self.subs.get(&id)) {
+            1u8.hash(&mut h);
+            for t in &sub.tools {
+                t.id.hash(&mut h);
             }
         } else {
             0u8.hash(&mut h);

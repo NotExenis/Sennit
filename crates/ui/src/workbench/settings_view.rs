@@ -11,6 +11,11 @@ use gpui_kit::component::*;
 use gpui_kit::*;
 use std::path::PathBuf;
 
+/// The tabs after the setting categories.
+pub(crate) const USAGE_TAB: usize = CATEGORIES.len();
+const KEYBOARD_TAB: usize = USAGE_TAB + 1;
+const ABOUT_TAB: usize = USAGE_TAB + 2;
+
 /// The text box behind a text setting.
 pub(crate) enum SettingInput {
     Line(Entity<InputState>),
@@ -580,7 +585,7 @@ impl Workbench {
             let mut tabs = div().flex().flex_wrap().gap_1p5();
             for (i, name) in CATEGORIES
                 .iter()
-                .chain(["Keyboard", "About"].iter())
+                .chain(["Usage", "Keyboard", "About"].iter())
                 .enumerate()
             {
                 tabs = tabs.child(chip(
@@ -588,8 +593,11 @@ impl Workbench {
                     *name,
                     self.settings_tab == i,
                     &theme,
-                    cx.listener(move |this, _, _w, cx| {
+                    cx.listener(move |this, _, window, cx| {
                         this.settings_tab = i;
+                        if i == USAGE_TAB {
+                            this.refresh_usage(None, window, cx);
+                        }
                         cx.notify();
                     }),
                 ));
@@ -654,7 +662,18 @@ impl Workbench {
                 shown += 1;
             }
         }
-        let keys_tab = !searching && self.settings_tab == CATEGORIES.len();
+        let usage_match = searching
+            && ["usage", "limits", "session", "weekly", "plan"]
+                .iter()
+                .any(|w| w.contains(&filter.trim().to_lowercase()));
+        if usage_match || (!searching && self.settings_tab == USAGE_TAB) {
+            if usage_match {
+                page = page.child(div().pt_2().child(widgets::section_label("Usage", &theme)));
+            }
+            page = page.child(self.usage_page(cx));
+            shown += 1;
+        }
+        let keys_tab = !searching && self.settings_tab == KEYBOARD_TAB;
         let keys_match = searching
             && ["keyboard", "shortcut", "hotkey", "keybinding", "keys"]
                 .iter()
@@ -670,7 +689,7 @@ impl Workbench {
             page = page.child(self.keys_page(cx));
             shown += 1;
         }
-        let about_tab = !searching && self.settings_tab == CATEGORIES.len() + 1;
+        let about_tab = !searching && self.settings_tab == ABOUT_TAB;
         let about_match = searching
             && ["about", "data", "folder"]
                 .iter()

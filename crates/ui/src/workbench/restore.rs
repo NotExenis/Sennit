@@ -5,7 +5,7 @@
 use super::files::load_for_tab;
 use super::{SidebarMode, Workbench};
 use crate::bridge;
-use crate::session::{SavedTab, SavedWindow, Session, MAX_TABS, SETTING};
+use crate::session::{project_setting, SavedTab, SavedWindow, Session, MAX_TABS, SETTING};
 use gpui_kit::component::input::Position;
 use gpui_kit::*;
 use std::path::PathBuf;
@@ -90,18 +90,20 @@ impl Workbench {
         if self.restoring {
             return;
         }
+        let own = project_setting(self.project().as_deref());
         let json = self.capture_session(window, cx).to_json();
-        if json != self.session_saved {
+        if (&own, &json) != (&self.session_saved.0, &self.session_saved.1) {
             let _ = self.db.set_setting(SETTING, &json);
-            self.session_saved = json;
+            let _ = self.db.set_setting(&own, &json);
+            self.session_saved = (own, json);
         }
     }
 
-    /// Brings back the previous session on top of the reopened folder (`set_workspace` ran
-    /// already). Files are read off the UI thread; missing ones are skipped.
-    pub(crate) fn restore_session(
+    /// Brings back the open folder's tabs and expanded folders. Files are read off the UI
+    /// thread; missing ones are skipped.
+    pub(crate) fn restore_files(
         &mut self,
-        s: Session,
+        s: &Session,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -117,25 +119,23 @@ impl Workbench {
                 self.reopen_tabs(tabs.to_vec(), active, window, cx);
             }
         }
+    }
+
+    /// At startup: brings back the previous session on top of the reopened folder.
+    pub(crate) fn restore_session(
+        &mut self,
+        s: Session,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.restore_files(&s, window, cx);
         match s.sidebar.as_str() {
             "search" => self.sidebar = SidebarMode::Search,
             "chats" => self.sidebar = SidebarMode::Chats,
             "git" if self.workspace.is_some() => self.show_source_control(window, cx),
             _ => {}
         }
-        for id in &s.chats {
-            if let Some(c) = self.chats.iter().find(|c| c.id == *id) {
-                self.open_chats.push(super::chat_tabs::ChatTab {
-                    id: Some(c.id),
-                    title: c.title.clone(),
-                });
-            }
-        }
-        if let Some(id) = s.chat.filter(|id| self.chats.iter().any(|c| c.id == *id)) {
-            self.select_chat(id, window, cx);
-            // The new chat the app starts with is not needed then.
-            self.close_chat_tab(None, window, cx);
-        }
+        self.show_project_chats(&s, window, cx);
         if s.chat_open {
             self.show_chat_pane();
         } else {
@@ -150,7 +150,7 @@ impl Workbench {
         cx.notify();
     }
 
-    fn reopen_tabs(
+    pub(crate) fn reopen_tabs(
         &mut self,
         tabs: Vec<SavedTab>,
         active: usize,
@@ -158,6 +158,7 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         self.restoring = true;
+        let project = self.project();
         let active_path = PathBuf::from(&tabs[active].path);
         cx.spawn_in(window, async move |this, cx| {
             let paths: Vec<PathBuf> = tabs.iter().map(|t| PathBuf::from(&t.path)).collect();
@@ -171,6 +172,10 @@ impl Workbench {
             .await
             .unwrap_or_default();
             this.update_in(cx, |this, window, cx| {
+                // Another folder was opened meanwhile.
+                if this.project() != project {
+                    return;
+                }
                 for (t, file) in tabs.iter().zip(read) {
                     let Some((file, stamp)) = file else { continue };
                     let path = PathBuf::from(&t.path);

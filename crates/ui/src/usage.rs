@@ -27,7 +27,7 @@ pub struct Effective {
 
 /// A window as the account reported it. Once its reset time has passed the reported number no
 /// longer applies (the window started over), so it is dropped until the account is asked again.
-fn window(fraction: Option<f64>, resets_at: Option<i64>, now: i64) -> Option<Window> {
+pub fn window(fraction: Option<f64>, resets_at: Option<i64>, now: i64) -> Option<Window> {
     let f = fraction?;
     let resets_in = match resets_at {
         Some(t) if t <= now => return None,
@@ -164,6 +164,15 @@ pub fn fmt_duration(secs: i64) -> String {
     }
 }
 
+/// "Updated just now", "Updated 5m ago".
+pub fn updated_label(at: i64, now: i64) -> String {
+    if now - at < 60 {
+        "Updated just now".into()
+    } else {
+        format!("Updated {} ago", fmt_duration(now - at))
+    }
+}
+
 pub fn now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -279,6 +288,14 @@ mod tests {
         assert_eq!(fmt_duration(30), "1m");
         assert_eq!(fmt_duration(3_725), "1h 02m");
         assert_eq!(fmt_duration(200_000), "2d 7h");
+    }
+
+    #[core::prelude::v1::test]
+    fn says_when_figures_were_read() {
+        assert_eq!(updated_label(1_000, 1_030), "Updated just now");
+        assert_eq!(updated_label(1_000, 1_300), "Updated 5m ago");
+        // A clock set back never shows a negative time.
+        assert_eq!(updated_label(1_000, 900), "Updated just now");
     }
 
     #[test]

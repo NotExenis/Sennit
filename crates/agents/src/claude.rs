@@ -1,10 +1,13 @@
 //! Claude Code CLI helpers. Each account is an isolated `CLAUDE_CONFIG_DIR`.
 //! We only launch the CLI; credential files are never read.
+mod subagents;
+
 use crate::backend::{AgentBackend, Run};
 use crate::event::{AgentEvent, FileChange, Hunk, RunRequest, Usage};
 use crate::process::spawn_cli_steerable;
 use serde_json::Value;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::process::Command;
 
 #[derive(Debug, thiserror::Error)]
@@ -65,6 +68,35 @@ pub struct UsageReport {
     /// printed, for example "/limit-reset · 2 resets · first expires Jan 5". Empty when the
     /// account has none or the CLI is too old to know them.
     pub limit_resets: Vec<String>,
+    /// Weekly limits that cover only some models, in the order printed. Empty on plans
+    /// without them.
+    pub model_weeks: Vec<ModelWeek>,
+}
+
+/// One weekly limit for part of the models ("Current week (Sonnet only): 3% used").
+#[derive(Debug, Clone, PartialEq)]
+pub struct ModelWeek {
+    /// What it covers, as the CLI names it, for example "Sonnet only".
+    pub name: String,
+    /// 0 to 100.
+    pub percent: f64,
+    /// When it resets, as printed and (when that could be read) as unix seconds.
+    pub resets: Option<String>,
+    pub resets_at: Option<i64>,
+}
+
+/// "21% used · resets Dec 16, 4:50pm (UTC)" -> the percentage and the reset sentence.
+fn parse_limit(rest: &str) -> (Option<f64>, Option<String>) {
+    let percent = rest
+        .split("% used")
+        .next()
+        .and_then(|n| n.trim().parse::<f64>().ok())
+        .filter(|n| (0.0..=100.0).contains(n));
+    let resets = rest
+        .split_once("resets ")
+        .map(|(_, t)| t.trim().to_string())
+        .filter(|t| !t.is_empty());
+    (percent, resets)
 }
 
 const MONTHS: [&str; 12] = [
@@ -169,23 +201,23 @@ pub fn parse_usage_text(text: &str) -> UsageReport {
             r.limit_resets.push(line.to_string());
             continue;
         }
-        let slot = if line.starts_with("Current session:") {
-            (&mut r.session_percent, &mut r.session_resets)
-        } else if line.starts_with("Current week (all models):") {
-            (&mut r.week_percent, &mut r.week_resets)
-        } else {
-            continue;
-        };
-        let rest = line.split_once(':').map_or("", |(_, v)| v);
-        *slot.0 = rest
-            .split("% used")
-            .next()
-            .and_then(|n| n.trim().parse::<f64>().ok())
-            .filter(|n| (0.0..=100.0).contains(n));
-        *slot.1 = rest
-            .split_once("resets ")
-            .map(|(_, t)| t.trim().to_string())
-            .filter(|t| !t.is_empty());
+        if let Some(rest) = line.strip_prefix("Current session:") {
+            (r.session_percent, r.session_resets) = parse_limit(rest);
+        } else if let Some(rest) = line.strip_prefix("Current week (all models):") {
+            (r.week_percent, r.week_resets) = parse_limit(rest);
+        } else if let Some((name, rest)) = line
+            .strip_prefix("Current week (")
+            .and_then(|l| l.split_once("):"))
+        {
+            if let (Some(percent), resets) = parse_limit(rest) {
+                r.model_weeks.push(ModelWeek {
+                    name: name.to_string(),
+                    percent,
+                    resets,
+                    resets_at: None,
+                });
+            }
+        }
     }
     r
 }
@@ -222,6 +254,9 @@ pub async fn fetch_usage(dir: &Path) -> Result<UsageReport, Error> {
         .week_resets
         .as_deref()
         .and_then(|t| parse_reset_time(t, now));
+    for w in &mut report.model_weeks {
+        w.resets_at = w.resets.as_deref().and_then(|t| parse_reset_time(t, now));
+    }
     if report.session_percent.is_none() && report.week_percent.is_none() {
         return Err(Error::Spawn(std::io::Error::other(
             "the CLI did not report usage (is the account signed in?)",
@@ -346,14 +381,34 @@ impl AgentBackend for ClaudeBackend {
         // images. The CLI echoes each message when it reads it, which is how a sent message
         // is known to have arrived.
         cmd.args(["--input-format=stream-json", "--replay-user-messages"]);
+        if FORWARDS_SUBAGENT_TEXT.load(Ordering::Relaxed) {
+            cmd.arg("--forward-subagent-text");
+        }
         let (prompt, images) = (req.prompt, req.images);
         spawn_cli_steerable(
             cmd,
             "claude",
             move || crate::images::claude_message(&prompt, &images),
             steer_message,
-            parse_line,
+            subagents::Tracker::default().into_parser(),
         )
+    }
+}
+
+/// The installed CLI has `--forward-subagent-text` (see `probe`). Older ones refuse to start
+/// with it; without it only a subagent's tools and final answer are reported.
+static FORWARDS_SUBAGENT_TEXT: AtomicBool = AtomicBool::new(false);
+
+/// Finds out what the installed CLI can do (`claude --help`). Call it once at startup.
+pub async fn probe() {
+    let mut cmd = Command::new(crate::exe::program("claude"));
+    cmd.arg("--help")
+        .stdin(std::process::Stdio::null())
+        .kill_on_drop(true);
+    let limit = std::time::Duration::from_secs(20);
+    if let Ok(Ok(out)) = tokio::time::timeout(limit, crate::exe::quiet(&mut cmd).output()).await {
+        let has = String::from_utf8_lossy(&out.stdout).contains("--forward-subagent-text");
+        FORWARDS_SUBAGENT_TEXT.store(has, Ordering::Relaxed);
     }
 }
 
@@ -409,6 +464,8 @@ pub fn parse_line(line: &str) -> Vec<AgentEvent> {
             .into_iter()
             .chain(str_of(&v["model"]).map(AgentEvent::Model))
             .collect(),
+        // Subagents have events of their own (`subagents::Tracker`).
+        Some("stream_event") if v["parent_tool_use_id"].is_string() => vec![],
         Some("stream_event") => {
             let e = &v["event"];
             if e["type"] == "content_block_delta" && e["delta"]["type"] == "text_delta" {
@@ -521,6 +578,7 @@ fn tool_summary(name: &str, input: &Value) -> String {
         "Grep" | "Glob" => field("pattern"),
         "WebFetch" => field("url"),
         "WebSearch" => field("query"),
+        "Agent" | "Task" => field("description"),
         _ => None,
     };
     match detail {
@@ -816,6 +874,25 @@ mod tests {
         assert_eq!(
             r.limit_resets,
             ["/limit-reset · 2 resets · first expires Jan 5"]
+        );
+    }
+
+    #[test]
+    fn reads_weekly_limits_for_some_models() {
+        let text = "Current session: 0% used\nCurrent week (all models): 10% used · day 4 of 7 · resets Dec 25, 5pm (UTC)\nCurrent week (Sonnet only): 3% used · resets Dec 26, 9am (UTC)\nCurrent week (Fable): 0% used\nCurrent week (odd): soon\n";
+        let r = parse_usage_text(text);
+        assert_eq!(r.week_percent, Some(10.0));
+        let weeks: Vec<_> = r
+            .model_weeks
+            .iter()
+            .map(|w| (w.name.as_str(), w.percent, w.resets.as_deref()))
+            .collect();
+        assert_eq!(
+            weeks,
+            [
+                ("Sonnet only", 3.0, Some("Dec 26, 9am (UTC)")),
+                ("Fable", 0.0, None)
+            ]
         );
     }
 

@@ -2,6 +2,7 @@
 //! checks, and opening an `ssh` session in the terminal pane.
 use super::{Screen, Workbench};
 use crate::bridge;
+use crate::session::Session;
 use crate::widgets;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::*;
@@ -210,22 +211,27 @@ impl Workbench {
         .detach();
     }
 
+    /// The remote folder that was open last time, if one was.
+    pub(crate) fn last_remote(&self) -> Option<(Target, String, std::path::PathBuf)> {
+        let saved = self.db.get_setting("last_remote").ok().flatten()?;
+        let (label, path) = saved
+            .split_once('\t')
+            .filter(|(l, p)| !l.is_empty() && !p.is_empty())?;
+        let target = Target::parse(label).ok()?;
+        Some((target, label.to_string(), path.into()))
+    }
+
     /// At startup: reopen the remote folder from last time if the host lets us in
     /// without a prompt (never opens a login terminal on its own).
-    pub(crate) fn restore_remote(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(saved) = self.db.get_setting("last_remote").ok().flatten() else {
-            return;
-        };
-        let Some((label, path)) = saved
-            .split_once('\t')
-            .filter(|(l, p)| !l.is_empty() && !p.is_empty())
-        else {
-            return;
-        };
-        let Ok(target) = Target::parse(label) else {
-            return;
-        };
-        let (label, path) = (label.to_string(), std::path::PathBuf::from(path));
+    /// `local` is the session of the local folder shown meanwhile: its tabs come back if the
+    /// host cannot be reached.
+    pub(crate) fn restore_remote(
+        &mut self,
+        (target, label, path): (Target, String, std::path::PathBuf),
+        local: Session,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let session = std::sync::Arc::new(remote::Session::new(
             target,
             remote::control_dir(&self.root),
@@ -240,6 +246,9 @@ impl Workbench {
                     }
                     Ok(Check::Ready) => {}
                     _ => {
+                        if this.tabs.is_empty() && this.remote.is_none() {
+                            this.restore_files(&local, window, cx);
+                        }
                         this.editor_notice = format!(
                             "Last time you had {label} open. Press Connect on the Hosts page to reopen it."
                         );

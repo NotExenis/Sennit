@@ -37,8 +37,9 @@ use gpui_kit::*;
 use workbench::Workbench;
 
 fn main() {
-    // These two change the environment, so they come before anything that starts a thread.
+    // These change the environment, so they come before anything that starts a thread.
     let terminal = terminal_command::started_in_terminal();
+    let empty = terminal_command::started_empty();
     let cwd = std::env::current_dir().unwrap_or_default();
     let args = std::env::args_os()
         .skip(1)
@@ -99,7 +100,7 @@ fn main() {
             ..gpui_kit::component::TitleBar::window_options()
         };
         gpui_kit::open_window(options, cx, move |window, cx| {
-            cx.new(|cx| Workbench::new(folder, started_with_files, window, cx))
+            cx.new(|cx| Workbench::new(folder, started_with_files, empty, window, cx))
         })
         .detach_and_log_err(cx);
         cx.on_window_closed(|cx, _id| {

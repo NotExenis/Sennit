@@ -77,7 +77,7 @@ impl Workbench {
     }
 
     pub(crate) fn chat_state(&self, id: i64) -> ChatState {
-        if self.runs.contains_key(&id) {
+        if self.runs.contains_key(&id) || self.subs.contains_key(&id) {
             ChatState::Working
         } else if self.approvals.contains_key(&id) {
             ChatState::Asking
@@ -186,6 +186,7 @@ impl Workbench {
     ) {
         let draft = self.parked.remove(&to).unwrap_or_default();
         self.current = to;
+        self.update_chat_home();
         // A new chat starts on the account in use, unless one was picked for it before.
         if let Some(a) = account.or(draft.account) {
             if self.accounts.iter().any(|r| r.account.id == a) {

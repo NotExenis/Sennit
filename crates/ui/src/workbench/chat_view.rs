@@ -248,7 +248,7 @@ impl Workbench {
                 .on_click(cx.listener(|this, _, window, cx| this.send(window, cx)))
                 .into_any_element()
         };
-        let attach_base = self.agent_cwd();
+        let attach_base = self.shown_chat_dir();
         let attach_chips = (!self.attachments.is_empty()).then(|| {
             let mut row = div().flex().flex_wrap().items_center().gap_1p5();
             for (i, a) in self.attachments.iter().enumerate() {
@@ -368,6 +368,15 @@ impl Workbench {
                     .child(div().flex_none().child(action)),
             );
 
+        if let Some(bar) = self.subagent_bar(cx) {
+            let dock = self.panel_layout().chat;
+            return super::docking::edge_border(div().size_full().flex().flex_col(), dock)
+                .border_color(theme.border)
+                .child(header)
+                .child(center)
+                .child(bar);
+        }
+
         let mut foot = div().flex().flex_col().gap_2().px_4().pb_3();
         if let Some(a) = self.approval_bar(cx) {
             foot = foot.child(a);
@@ -380,6 +389,9 @@ impl Workbench {
         }
         if let Some(h) = self.usage_hint(now, cx) {
             foot = foot.child(h);
+        }
+        if let Some(p) = self.other_project_bar(cx) {
+            foot = foot.child(p);
         }
         if let Some(o) = self.options_bar(cx) {
             foot = foot.child(o);
@@ -512,10 +524,12 @@ impl Workbench {
             );
         }
         if busy {
-            list =
-                list.child(div().text_color(theme.muted_foreground).child(
-                    "Enter queues a message for after this reply · Ctrl+Enter sends it now",
-                ));
+            let hint = if self.run_here().is_some_and(|r| r.waiting) {
+                "Enter sends it now, the subagents keep working"
+            } else {
+                "Enter queues a message for after this reply · Ctrl+Enter sends it now"
+            };
+            list = list.child(div().text_color(theme.muted_foreground).child(hint));
         }
         Some(list.into_any_element())
     }

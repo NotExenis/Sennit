@@ -7,6 +7,12 @@ use serde_json::{json, Value};
 /// Settings key holding the JSON.
 pub const SETTING: &str = "session";
 
+/// Settings key holding what was open in one project (`None`: without a folder). `SETTING`
+/// holds the last one saved by any window; the window size is taken from there.
+pub fn project_setting(project: Option<&str>) -> String {
+    format!("{SETTING}:{}", project.unwrap_or_default())
+}
+
 /// At most this many tabs come back, so a start never builds hundreds of editors.
 pub const MAX_TABS: usize = 40;
 
@@ -206,6 +212,12 @@ mod tests {
         let mut s = s;
         s.active = 9;
         assert_eq!(s.tabs_for("/home/u/proj").1, 1);
+    }
+
+    #[core::prelude::v1::test]
+    fn each_project_has_its_own_setting() {
+        assert_eq!(project_setting(Some("/a")), "session:/a");
+        assert_ne!(project_setting(None), SETTING);
     }
 
     #[core::prelude::v1::test]

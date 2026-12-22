@@ -258,64 +258,71 @@ impl Workbench {
             .gap_0p5()
             .px_2()
             .pb_2();
-        if self.chats.is_empty() {
+        let project = self.project();
+        let groups = super::subagents::grouped(&self.chats);
+        let total = groups.len();
+        let here: Vec<_> = groups
+            .into_iter()
+            .filter(|(c, _)| super::project::listed(c.folder.as_deref(), project.as_deref()))
+            .collect();
+        let elsewhere = total - here.len();
+        let groups = if self.all_chats {
+            super::subagents::grouped(&self.chats)
+        } else {
+            here
+        };
+        // While searching everything found is unfolded.
+        let searching = !self.search_input.read(cx).value().trim().is_empty();
+        if groups.is_empty() {
+            let text = match (searching, project.is_some()) {
+                (true, _) => "Nothing found.",
+                (false, true) => "No chats in this project yet.",
+                (false, false) => "No conversations yet.",
+            };
             list = list.child(
                 div()
                     .p_3()
                     .text_sm()
                     .text_color(theme.muted_foreground)
-                    .child("No conversations yet."),
+                    .child(text),
             );
         }
-        for chat in &self.chats {
-            let id = chat.id;
-            let selected = self.current == Some(id) && self.screen == Screen::Workbench;
-            list = list.child(
-                div()
-                    .id(("chat", id as usize))
-                    .group("chat-row")
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .h(px(32.))
-                    .pl_2p5()
-                    .pr_1()
-                    .rounded_md()
-                    .cursor_pointer()
-                    .text_sm()
-                    .when(selected, |d| {
-                        d.bg(theme.list_active).text_color(theme.foreground)
-                    })
-                    .when(!selected, |d| {
-                        d.text_color(theme.muted_foreground)
-                            .hover(|d| d.bg(theme.list_hover).text_color(theme.foreground))
-                    })
-                    .on_click(
-                        cx.listener(move |this, _, window, cx| this.select_chat(id, window, cx)),
-                    )
-                    .children(self.chat_mark(Some(id), &theme))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .child(chat.title.clone()),
-                    )
-                    .child(
-                        div()
-                            .invisible()
-                            .group_hover("chat-row", |s| s.visible())
-                            .child(
-                                icon_button(("del", id as usize), IconName::Trash, "Delete chat")
-                                    .xsmall()
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        cx.stop_propagation();
-                                        this.delete_chat(id, window, cx)
-                                    })),
-                            ),
-                    ),
-            );
+        for (chat, subs) in groups {
+            let open = searching || self.open_groups.contains(&chat.id);
+            let fold = (!subs.is_empty()).then_some((subs.len(), open));
+            list = list.child(self.chat_row(chat, fold, cx));
+            if open {
+                for sub in subs {
+                    list = list.child(self.chat_row(sub, None, cx));
+                }
+            }
         }
+        let scope = (elsewhere > 0).then(|| {
+            let text = if self.all_chats {
+                "Only show this project".to_string()
+            } else {
+                match elsewhere {
+                    1 => "Show 1 chat from elsewhere".to_string(),
+                    n => format!("Show {n} chats from elsewhere"),
+                }
+            };
+            div()
+                .flex_none()
+                .p_2()
+                .border_t_1()
+                .border_color(theme.border)
+                .child(
+                    Button::new("chat-scope")
+                        .ghost()
+                        .small()
+                        .w_full()
+                        .label(text)
+                        .on_click(cx.listener(|this, _, _w, cx| {
+                            this.all_chats = !this.all_chats;
+                            cx.notify();
+                        })),
+                )
+        });
         div()
             .size_full()
             .flex()
@@ -337,6 +344,112 @@ impl Workbench {
                     .child(Input::new(&self.search_input).prefix(glyph(IconName::Search, &theme))),
             )
             .child(list)
+            .children(scope)
+    }
+
+    /// One chat in the list. `fold`: how many subagent chats it holds, and whether they show.
+    fn chat_row(
+        &self,
+        chat: &store::Chat,
+        fold: Option<(usize, bool)>,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let theme = cx.theme().clone();
+        let id = chat.id;
+        let selected = self.current == Some(id) && self.screen == Screen::Workbench;
+        let working = self.working_subagents(Some(id));
+        let is_sub = chat.parent.is_some();
+        // Chats of other projects say which one they are from.
+        let from = chat
+            .folder
+            .as_deref()
+            .filter(|f| !is_sub && self.project().as_deref() != Some(*f))
+            .map(super::project::label);
+        div()
+            .id(("chat", id as usize))
+            .group("chat-row")
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap_2()
+            .h(px(if is_sub { 28. } else { 32. }))
+            .pl_2p5()
+            .pr_1()
+            .rounded_md()
+            .cursor_pointer()
+            .text_sm()
+            .when(is_sub, |d| d.ml_4())
+            .when(selected, |d| {
+                d.bg(theme.list_active).text_color(theme.foreground)
+            })
+            .when(!selected, |d| {
+                d.text_color(theme.muted_foreground)
+                    .hover(|d| d.bg(theme.list_hover).text_color(theme.foreground))
+            })
+            .on_click(cx.listener(move |this, _, window, cx| this.select_chat(id, window, cx)))
+            .children(fold.map(|(_, open)| {
+                let (icon, tip) = if open {
+                    (IconName::ChevronDown, "Hide subagents")
+                } else {
+                    (IconName::ChevronRight, "Show subagents")
+                };
+                icon_button(("fold", id as usize), icon, tip)
+                    .xsmall()
+                    .on_click(cx.listener(move |this, _, _w, cx| {
+                        cx.stop_propagation();
+                        if !this.open_groups.remove(&id) {
+                            this.open_groups.insert(id);
+                        }
+                        cx.notify();
+                    }))
+            }))
+            // Subagents keep the mark's place when they are done, so the names stay aligned.
+            .children(
+                self.chat_mark(Some(id), &theme)
+                    .or_else(|| is_sub.then(|| div().flex_none().w(px(12.)).into_any_element())),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .child(chat.title.clone()),
+            )
+            .children(from.map(|name| {
+                div()
+                    .flex_none()
+                    .max_w(px(90.))
+                    .truncate()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(name)
+            }))
+            .children(fold.map(|(n, _)| {
+                // "2/5" while some still work, else how many there are.
+                let count = if working > 0 {
+                    format!("{}/{n}", n.saturating_sub(working))
+                } else {
+                    n.to_string()
+                };
+                div()
+                    .flex_none()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(count)
+            }))
+            .child(
+                div()
+                    .invisible()
+                    .group_hover("chat-row", |s| s.visible())
+                    .child(
+                        icon_button(("del", id as usize), IconName::Trash, "Delete chat")
+                            .xsmall()
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.delete_chat(id, window, cx)
+                            })),
+                    ),
+            )
     }
 
     fn sidebar_files(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -779,15 +892,7 @@ impl Workbench {
                             .child(crate::brand::APP_NAME),
                     ),
             )
-            .child(
-                Button::new("open-folder")
-                    .ghost()
-                    .small()
-                    .icon(Icon::new(IconName::FolderOpen))
-                    .label(title)
-                    .tooltip("Open folder")
-                    .on_click(cx.listener(|this, _, window, cx| this.pick_folder(window, cx))),
-            );
+            .child(self.project_menus(title, cx));
         let palette = div()
             .id("palette-trigger")
             .w(px(320.))

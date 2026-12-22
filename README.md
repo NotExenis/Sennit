@@ -45,6 +45,9 @@ history** across all of them, switching explicitly whenever you like.
   regular expression, and skips what `.gitignore` lists. Each file keeps its own indentation
   (from `.editorconfig`, or as the file already has it). Unsaved edits come back after a crash.
   Start it with `sennit folder` or `sennit file:line`, or use "Open with".
+- **Projects**: open or switch folders from the File menu or the folder name in the title bar
+  (Ctrl+click a recent one for a new window; Ctrl+Shift+N opens an empty one). Each folder keeps
+  its own open files and its own chats; chats from other folders are one click away in the list.
 - **Start it like `claude`**: in a terminal, `sennit` opens the folder you are in, and takes
   Claude Code's options and a first message, for example
   `sennit --model sonnet --system-prompt-file review.md "review this branch"`. The options stay
@@ -56,13 +59,15 @@ history** across all of them, switching explicitly whenever you like.
   command".
 - **AI chat**: streaming replies, tool-call cards, diffs and one-click revert of what the
   agent changed, several chats at once in tabs (each with its own account, draft and running
-  reply), usage meters (with any Claude limit resets the account holds, used through the
+  reply), usage meters and a Usage page in Settings (with any Claude limit resets the account holds, used through the
   CLI's own `/limit-reset`), retry on another account, and an account switch that replays a
   condensed transcript so the new account has the context. Pick the model for each provider,
   and the effort level for Claude and OpenAI, right in the composer. Paste a screenshot or
   image into the chat and Claude or OpenAI sees it. Edit and resend an earlier message,
   regenerate the last reply, copy any code block, and type `@` to attach a project file.
   Messages written while a reply is running are queued, or sent right away with Ctrl+Enter.
+  Claude's subagents each get a chat of their own, in a folder under the chat that started them,
+  so you can follow any number of them live and keep talking to the main agent meanwhile.
   When you come back to a long Claude chat after an hour or more, it tells you how much would be
   read again and offers a fresh start from a summary.
   A command allow-list controls what

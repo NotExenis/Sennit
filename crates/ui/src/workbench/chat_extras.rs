@@ -140,7 +140,8 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<(usize, usize, Vec<PathBuf>)> {
-        let root = self.workspace.clone().filter(|_| self.remote.is_none())?;
+        let open = || self.workspace.clone().filter(|_| self.remote.is_none());
+        let root = self.chat_home.clone().or_else(open)?;
         let (text, cursor) = {
             let s = self.chat_input.read(cx);
             (s.value().to_string(), s.cursor())

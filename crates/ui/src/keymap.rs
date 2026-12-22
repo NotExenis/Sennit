@@ -152,6 +152,31 @@ pub static COMMANDS: &[Command] = &[
         wb::OpenFolder
     ),
     cmd!(
+        "open_folder_new_window",
+        "Open folder in new window",
+        "Files",
+        "",
+        false,
+        wb::OpenFolderInNewWindow
+    ),
+    cmd!("open_file", "Open file", "Files", "", false, wb::OpenFile),
+    cmd!(
+        "new_window",
+        "New window",
+        "General",
+        "secondary-shift-n",
+        false,
+        wb::NewWindow
+    ),
+    cmd!(
+        "close_folder",
+        "Close folder",
+        "Files",
+        "",
+        false,
+        wb::CloseFolder
+    ),
+    cmd!(
         "quick_open",
         "Go to file",
         "Files",

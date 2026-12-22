@@ -83,6 +83,54 @@ pub fn started_in_terminal() -> bool {
     marked || terminal
 }
 
+/// The program to start for another copy of this one.
+fn own_program() -> std::io::Result<PathBuf> {
+    let exe = std::env::current_exe()?;
+    // The files an AppImage mounts are gone once it ends, so the AppImage itself is started.
+    let inside = std::env::var_os("APPDIR").is_some_and(|d| exe.starts_with(d));
+    Ok(std::env::var_os("APPIMAGE")
+        .filter(|_| inside)
+        .map_or(exe, PathBuf::from))
+}
+
+/// Set for a window that starts without a folder instead of with the last one.
+const EMPTY_WINDOW: &str = "SENNIT_EMPTY_WINDOW";
+
+/// Whether this copy was started as an empty window. Call once, before any thread starts: the
+/// mark is taken out of the environment, like the one of `started_in_terminal`.
+pub fn started_empty() -> bool {
+    let marked = std::env::var_os(EMPTY_WINDOW).is_some();
+    std::env::remove_var(EMPTY_WINDOW);
+    marked
+}
+
+/// Opens another window, with `folder` or empty. Every window is a process of its own.
+pub fn open_window(folder: Option<&Path>) -> std::io::Result<()> {
+    use std::process::{Command, Stdio};
+    let mut cmd = Command::new(own_program()?);
+    match folder {
+        Some(dir) => cmd.arg(dir),
+        None => cmd.env(EMPTY_WINDOW, "1"),
+    };
+    if let Some(home) = std::env::home_dir() {
+        cmd.current_dir(home);
+    }
+    #[cfg(unix)]
+    {
+        // Ctrl+C in the terminal this window came from should not end the other one.
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+    // Waited for, so it does not stay behind as a zombie once it is closed.
+    std::thread::spawn(move || child.wait());
+    Ok(())
+}
+
 /// Goes on in the background so the terminal is free again, like other editors do. True when a
 /// copy took over and this process can end.
 #[cfg(unix)]
@@ -97,14 +145,9 @@ pub fn detach() -> bool {
     {
         return false;
     }
-    let Ok(exe) = std::env::current_exe() else {
+    let Ok(program) = own_program() else {
         return false;
     };
-    // The files an AppImage mounts are gone once it ends, so the AppImage itself is started.
-    let inside = std::env::var_os("APPDIR").is_some_and(|d| exe.starts_with(d));
-    let program = std::env::var_os("APPIMAGE")
-        .filter(|_| inside)
-        .map_or(exe, PathBuf::from);
     std::process::Command::new(program)
         .args(std::env::args_os().skip(1))
         .env(FROM_TERMINAL, "1")

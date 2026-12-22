@@ -1,5 +1,5 @@
 //! The `/usage` card: each account's limit windows as bars, opened from the chat composer.
-use super::{Status, Workbench};
+use super::{AccountRow, Status, Workbench};
 use crate::usage::{self, Severity, Window as Limit};
 use crate::widgets::{icon_button, section_label};
 use gpui_kit::assets::IconName;
@@ -30,6 +30,17 @@ impl Workbench {
                     .flex()
                     .items_center()
                     .child(div().flex_1().child(section_label("Usage", &theme)))
+                    .child(
+                        Button::new("usage-card-details")
+                            .ghost()
+                            .xsmall()
+                            .label("Details")
+                            .tooltip("Open the Usage page in Settings")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.usage_card = false;
+                                this.open_usage_page(window, cx);
+                            })),
+                    )
                     .child(
                         icon_button("usage-card-close", IconName::Close, "Close")
                             .xsmall()
@@ -79,50 +90,13 @@ impl Workbench {
                         .child("Limit reached: new requests are refused until it resets."),
                 );
             }
-            let resets = self
-                .limit_resets
-                .get(&r.account.id)
-                .filter(|l| !l.is_empty());
-            if let Some(lines) = resets {
-                let id = r.account.id;
-                block = block.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .flex()
-                                .flex_col()
-                                .text_xs()
-                                .text_color(theme.muted_foreground)
-                                .children(lines.iter().map(|l| div().child(l.clone()))),
-                        )
-                        .child(
-                            Button::new(("use-limit-reset", id as usize))
-                                .xsmall()
-                                .label("Use a reset…")
-                                .tooltip("Opens the CLI's /limit-reset in a terminal: pick a reset and confirm there")
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.use_limit_reset(id, window, cx);
-                                })),
-                        ),
-                );
-            }
+            block = block.children(self.limit_resets_row(r.account.id, cx));
             card = card.child(block);
         }
         if !no_figures.is_empty() {
-            let why = |r: &&super::AccountRow| match (r.status == Status::Ready, r.account.provider)
-            {
-                (false, _) => "not signed in",
-                (true, Provider::Claude) => "no figures yet",
-                (true, _) => "its CLI does not report limits",
-            };
             let text = no_figures
                 .iter()
-                .map(|r| format!("{} ({})", r.account.name, why(r)))
+                .map(|r| format!("{} ({})", r.account.name, no_figures_reason(r)))
                 .collect::<Vec<_>>()
                 .join(", ");
             card = card.child(
@@ -134,6 +108,72 @@ impl Workbench {
         }
         Some(card.into_any_element())
     }
+
+    /// The limit resets a Claude account holds, with the button that opens the CLI to use one.
+    pub(super) fn limit_resets_row(&self, id: i64, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let lines = self.limit_resets.get(&id).filter(|l| !l.is_empty())?;
+        let muted = cx.theme().muted_foreground;
+        Some(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .text_xs()
+                        .text_color(muted)
+                        .children(lines.iter().map(|l| div().child(l.clone()))),
+                )
+                .child(
+                    Button::new(("use-limit-reset", id as usize))
+                        .xsmall()
+                        .label("Use a reset…")
+                        .tooltip(
+                            "Opens the CLI's /limit-reset in a terminal: pick a reset and confirm there",
+                        )
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.use_limit_reset(id, window, cx);
+                        })),
+                )
+                .into_any_element(),
+        )
+    }
+}
+
+/// Why an account has no limit figures to show.
+pub(super) fn no_figures_reason(r: &AccountRow) -> &'static str {
+    match (&r.status, r.account.provider) {
+        (Status::Checking, _) => "checking the sign-in",
+        (Status::SignedOut, _) => "not signed in",
+        (Status::Ready, Provider::Claude) => "no figures yet",
+        (Status::Ready, _) => "its CLI does not report limits",
+    }
+}
+
+/// A limit bar, colored by how close it is to the limit.
+pub(super) fn limit_bar(fraction: f64, theme: &Theme) -> Div {
+    let fill = match usage::level(fraction) {
+        Severity::Ok => theme.primary,
+        Severity::Warn => theme.warning,
+        Severity::Critical => theme.danger,
+    };
+    div()
+        .flex_1()
+        .min_w(px(60.))
+        .h(px(6.))
+        .rounded_full()
+        .bg(theme.border)
+        .child(
+            div()
+                .h_full()
+                .rounded_full()
+                .bg(fill)
+                .w(relative(fraction.clamp(0.0, 1.0) as f32)),
+        )
 }
 
 /// "5-hour  [■■■■□□□□]  42%  resets in 2h 10m", the bar colored by how close it is to the limit.
@@ -152,24 +192,6 @@ fn limit_row(kind: &'static str, w: Option<Limit>, theme: &Theme) -> Div {
                 .child("no current figure (the window has reset)"),
         );
     };
-    let fill = match usage::level(w.fraction) {
-        Severity::Ok => theme.primary,
-        Severity::Warn => theme.warning,
-        Severity::Critical => theme.danger,
-    };
-    let bar = div()
-        .flex_1()
-        .min_w(px(60.))
-        .h(px(6.))
-        .rounded_full()
-        .bg(theme.border)
-        .child(
-            div()
-                .h_full()
-                .rounded_full()
-                .bg(fill)
-                .w(relative(w.fraction.clamp(0.0, 1.0) as f32)),
-        );
     let reset = w
         .resets_in
         .map(|s| format!("resets in {}", usage::fmt_duration(s)))
@@ -179,7 +201,7 @@ fn limit_row(kind: &'static str, w: Option<Limit>, theme: &Theme) -> Div {
         .items_center()
         .gap_2()
         .child(label)
-        .child(bar)
+        .child(limit_bar(w.fraction, theme))
         .child(
             div()
                 .flex_none()

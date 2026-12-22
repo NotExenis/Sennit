@@ -62,6 +62,14 @@ four times a second, unless it shows a folder on a server); without an answer in
 opens the files itself. A folder, a chat, or no arguments always starts a separate window. macOS sends
 files through `on_open_urls` instead.
 
+Projects (`workbench/project.rs`): what is open belongs to the open folder. Its key is the local path,
+or `ssh:<host>:<path>` on a server. Tabs, expanded folders and chat tabs are saved per key (setting
+`session:<key>`; the plain `session` is the last one saved by any window and gives the window size).
+Opening another folder saves the old project, closes its tabs (not those with unsaved edits or inside
+the new folder) and brings back the new one's. Each window is its own process: "New window" starts the
+program again, empty through `SENNIT_EMPTY_WINDOW`, or with a folder as argument. Settings that several
+windows change, like the recent folders, are read again before they are written.
+
 Attempts (`ui/attempts.rs` for git, UI-free; `ui/workbench/attempts_view.rs` for the page;
 tables `attempt_groups` and `attempts`): the open folder's repository is snapshotted into a commit
 with a temporary index (`add -A` respects `.gitignore`; the user's index, branch and HEAD are left
@@ -121,6 +129,12 @@ account wait in `parked`. The account picked for a chat is stored in `chats.acco
 open tabs in the session. Closing a tab does not stop its reply. If two chats changed the same
 file, reverting it takes out only that chat's parts instead of restoring the whole file.
 
+A chat belongs to the project it was started in (`chats.folder`, `NULL` without one; it then joins the
+project it is next used in). The Chats list shows the open project's chats, with a button for all of
+them; without a folder it shows all. A chat of another local project keeps working in its own folder
+(`other_folder_of`), also when it is opened or its queued messages are sent while another one is open.
+Chats from before the column got the folder their agent last worked in.
+
 Messages written while a reply runs: Enter queues them (`Workbench::queued`, per chat, in
 memory); a chat's next one is sent when its reply finishes normally, also in the background (not after an
 error, a stop, or while a refused command waits for an answer). Ctrl+Enter ("send now") hands
@@ -132,6 +146,23 @@ ends makes the CLI start another turn; the run waits for it (up to 20 s) before 
 never read go back to the front of the queue. Cursor and Codex cannot take input mid-turn, so
 "send now" stops the reply and sends the message. `/skill` messages always queue (the CLI
 echoes them expanded, so they cannot be matched).
+
+Subagents (Claude): each one gets a chat of its own inside the chat that started it
+(`chats.parent_id`, deleted with it), listed under it like files in a folder and read-only
+(`workbench/subagents.rs`). `claude/subagents.rs` in `agents` tells their messages apart by
+`parent_tool_use_id` and turns them into `SubagentStarted`, `Subagent` and `SubagentDone`; a
+subagent's own subagents end up in the same list. What a subagent does is stored as it happens,
+and its file edits join the main chat's changes (shown from the tool call; the CLI gives no
+original text for them, so they cannot be undone there). Subagents in the background outlive the
+reply: `process::Steering` then reports `TurnDone` instead of `Done` and keeps the CLI running,
+which replies again as they report back. The run ends once none is left. Meanwhile messages go
+straight to the main agent. Stopping the chat stops its subagents. `--forward-subagent-text` is
+only passed when `claude --help` lists it (`claude::probe`, at startup).
+
+A background command still running when a reply ends is cut off from its session. On the next message
+the resumed CLI first reports that as a turn of its own, with an empty `result` (`origin.kind` is
+`task-notification`, `num_turns` 0), before it reads the prompt. `claude/subagents.rs` skips that result;
+taken as the end of the turn, it would stop the CLI and lose the message.
 
 Attachments (files dragged onto the composer, or images pasted into it) are named in a closing
 note on the user message; the agent reads files itself. Pasted images are saved by

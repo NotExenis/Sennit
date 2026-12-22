@@ -56,6 +56,14 @@ impl Workbench {
         let me2 = me.clone();
         let commands = vec![
             item("Open folder…", &["workspace", "project"], OpenFolder),
+            item(
+                "Open folder in new window…",
+                &["workspace", "project"],
+                OpenFolderInNewWindow,
+            ),
+            item("Open file…", &["browse"], OpenFile),
+            item("New window", &["instance", "project"], NewWindow),
+            item("Close folder", &["workspace", "project"], CloseFolder),
             item("Save file", &["write"], Save),
             item("Close tab", &["editor"], CloseTab),
             item(

@@ -113,6 +113,35 @@ pub enum AgentEvent {
     /// A message sent with `RunInput::send` during the run reached the agent (the text is
     /// what was sent). What streams after this answers it too.
     InputUsed(String),
+    /// The agent handed a task to a subagent. `id` names it in the events below. It may come
+    /// again for the same `id` when the subagent is given more work.
+    SubagentStarted {
+        id: String,
+        title: String,
+        /// The kind of subagent, e.g. "Explore" (empty when unknown).
+        kind: String,
+        prompt: String,
+        /// The agent does not wait for it.
+        background: bool,
+    },
+    /// Something a subagent did: `TextDelta` (a whole block of text), `ToolUse` or
+    /// `ToolResult`.
+    Subagent {
+        id: String,
+        event: Box<AgentEvent>,
+    },
+    /// A subagent ended. `report` is its final answer, when the CLI gave it.
+    SubagentDone {
+        id: String,
+        ok: bool,
+        report: Option<String>,
+    },
+    /// The reply is complete, but subagents still work in the background. The run goes on:
+    /// the agent replies again (after a new `Started`) when they report back.
+    TurnDone {
+        text: String,
+        session_id: Option<String>,
+    },
     /// Terminal event: the turn finished.
     Done {
         text: String,

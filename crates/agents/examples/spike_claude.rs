@@ -32,6 +32,10 @@ async fn turn(dir: &str, prompt: &str, resume: Option<String>) -> Option<String>
             AgentEvent::Usage(_)
             | AgentEvent::Denied(_)
             | AgentEvent::InputUsed(_)
+            | AgentEvent::SubagentStarted { .. }
+            | AgentEvent::Subagent { .. }
+            | AgentEvent::SubagentDone { .. }
+            | AgentEvent::TurnDone { .. }
             | AgentEvent::ToolUse { .. }
             | AgentEvent::ToolResult { .. }
             | AgentEvent::Model(_)

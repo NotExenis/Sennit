@@ -16,6 +16,8 @@ impl Workbench {
             self.db.search_chats(&q)
         }
         .unwrap_or_default();
+        self.sub_parents
+            .extend(super::subagents::parents(&self.chats));
         cx.notify();
     }
 
@@ -27,6 +29,7 @@ impl Workbench {
     }
 
     pub(crate) fn delete_chat(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
+        self.forget_subagents(id, window, cx);
         self.runs.remove(&id);
         self.queued.retain(|q| q.chat_id != id);
         self.close_chat_tab(Some(id), window, cx);
@@ -107,8 +110,9 @@ impl Workbench {
     /// itself, so nothing is copied into the chat history.
     pub(crate) fn attach_path(&mut self, path: &std::path::Path, cx: &mut Context<Self>) {
         let shown = self
-            .workspace
+            .chat_home
             .as_deref()
+            .or(self.workspace.as_deref())
             .and_then(|w| path.strip_prefix(w).ok())
             .unwrap_or(path)
             .to_string_lossy()
@@ -251,6 +255,8 @@ impl Workbench {
         let Some(chat_id) = self.current else {
             return;
         };
+        // Nothing to wait for while only subagents work: the agent can answer right away.
+        let now = now || self.run_here().is_some_and(|r| r.waiting);
         let q = Queued {
             chat_id,
             text,
@@ -347,6 +353,11 @@ impl Workbench {
         if self.mounting || chat.is_some_and(|id| self.runs.contains_key(&id)) {
             return false;
         }
+        if chat.is_some_and(|id| self.sub_parents.contains_key(&id)) {
+            self.notice = "This is a subagent's chat. Write in its main chat instead.".into();
+            cx.notify();
+            return false;
+        }
         let shown = chat == self.current;
         let picked = match chat {
             Some(id) => self.chat_account(id),
@@ -404,6 +415,7 @@ impl Workbench {
         };
 
         let _ = self.db.set_chat_account(chat_id, account.id);
+        self.chat_joins_project(chat_id);
         let prior = if shown {
             self.messages.clone()
         } else {
@@ -496,16 +508,19 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         // On a remote folder the CLI works inside an sshfs mount of it.
-        let attempt_dir = self.attempt_dir_for(chat_id);
-        if self.remote.is_some() && self.current_mount().is_none() && attempt_dir.is_none() {
+        // An attempt's chat works in its own copy of the project, a chat of another project
+        // than the open one in that project's folder.
+        let own_dir = self
+            .attempt_dir_for(chat_id)
+            .or_else(|| self.other_folder_of(chat_id));
+        if self.remote.is_some() && self.current_mount().is_none() && own_dir.is_none() {
             self.mount_then(chat_id, text, account, prior, window, cx);
             return;
         }
         // Resume the CLI session only if this account gave the last reply, so no
         // turns from another account are missing. Otherwise replay a condensed
         // transcript of our own history into a fresh session.
-        // An attempt's chat works in its own copy of the project.
-        let cwd = attempt_dir.unwrap_or_else(|| self.agent_cwd());
+        let cwd = own_dir.unwrap_or_else(|| self.agent_cwd());
         let resume = if continues_on(&prior, account.id) {
             self.db
                 .get_session(chat_id, account.id, &cwd.to_string_lossy())
@@ -622,6 +637,8 @@ impl Workbench {
                 input: None,
                 context_tokens: None,
                 steered: Vec::new(),
+                waiting: false,
+                subagents: Default::default(),
                 _task: task,
             },
         );
@@ -707,6 +724,7 @@ impl Workbench {
 
     pub(crate) fn stop_chat(&mut self, chat_id: i64, cx: &mut Context<Self>) {
         if let Some(run) = self.runs.remove(&chat_id) {
+            self.end_subagents(chat_id, cx);
             self.record_session_use(chat_id, &run);
             self.requeue_unread(run.steered);
             self.save_tools(chat_id, &run.tools);
@@ -719,7 +737,7 @@ impl Workbench {
     }
 
     /// Stores finished tool calls in the history as compact cards.
-    fn save_tools(&mut self, chat_id: i64, tools: &[ToolCard]) {
+    pub(super) fn save_tools(&mut self, chat_id: i64, tools: &[ToolCard]) {
         for t in tools {
             let mark = if t.ok == Some(false) { " (failed)" } else { "" };
             let line = format!("{}{mark}", t.summary);
@@ -764,7 +782,7 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         let shown = self.current == Some(chat_id);
-        let follow = shown && self.near_bottom();
+        let follow = (shown || self.shows_subagent_of(chat_id)) && self.near_bottom();
         // Text streaming into a chat that is not on screen changes nothing there.
         let redraw = shown || !matches!(ev, AgentEvent::TextDelta(_));
         let mount_pair = self.mount.as_ref().map(|m| {
@@ -777,7 +795,54 @@ impl Workbench {
             return;
         };
         match ev {
-            AgentEvent::Started { session_id } => run.session_id = Some(session_id),
+            AgentEvent::Started { session_id } => {
+                run.session_id = Some(session_id);
+                run.waiting = false;
+            }
+            AgentEvent::SubagentStarted {
+                id,
+                title,
+                kind,
+                prompt,
+                ..
+            } => {
+                let title = super::subagents::title(&title, &kind);
+                self.subagent_started(chat_id, id, &title, &prompt, cx);
+            }
+            AgentEvent::Subagent { id, event } => {
+                self.subagent_event(chat_id, &id, *event, &mount_pair, window, cx);
+            }
+            AgentEvent::SubagentDone { id, ok, report } => {
+                self.subagent_done(chat_id, &id, ok, report, cx);
+            }
+            AgentEvent::TurnDone { text, session_id } => {
+                run.waiting = true;
+                let buf = std::mem::take(&mut run.buf);
+                let tools = std::mem::take(&mut run.tools);
+                let (account, cwd) = (run.account.clone(), run.cwd.clone());
+                if !shown {
+                    self.unread.insert(chat_id);
+                }
+                self.save_tools(chat_id, &tools);
+                let content = if buf.trim().is_empty() { text } else { buf };
+                if !content.trim().is_empty() {
+                    self.save_assistant(chat_id, &account, &content, cx);
+                }
+                if let Some(sid) = session_id {
+                    let cwd = cwd.to_string_lossy();
+                    let _ = self.db.set_session(chat_id, account.id, &sid, &cwd);
+                }
+                self.refresh_usage(Some(account.id), window, cx);
+                // The agent is free now, so it can take the next queued message.
+                if let Some(i) = self
+                    .queued
+                    .iter()
+                    .position(|q| q.chat_id == chat_id && !q.text.starts_with('/'))
+                {
+                    let q = self.queued.remove(i);
+                    self.steer(q, window, cx);
+                }
+            }
             AgentEvent::Model(id) => {
                 let account = run.account.clone();
                 self.note_model(chat_id, &account, &id);
@@ -860,6 +925,7 @@ impl Workbench {
                 let Some(mut run) = self.runs.remove(&chat_id) else {
                     return;
                 };
+                self.end_subagents(chat_id, cx);
                 if !shown {
                     self.unread.insert(chat_id);
                 }
@@ -884,7 +950,10 @@ impl Workbench {
                     } else {
                         std::mem::take(&mut run.buf)
                     };
-                    self.save_assistant(chat_id, &run.account, &content, cx);
+                    // Empty when the run only waited for subagents whose reports are all read.
+                    if !content.trim().is_empty() || run.subagents.is_empty() {
+                        self.save_assistant(chat_id, &run.account, &content, cx);
+                    }
                     if let Some(sid) = session_id.or(run.session_id.take()) {
                         let cwd = run.cwd.to_string_lossy();
                         let _ = self.db.set_session(chat_id, run.account.id, &sid, &cwd);
@@ -906,6 +975,7 @@ impl Workbench {
             }
             AgentEvent::Error(e) => {
                 if let Some(run) = self.runs.remove(&chat_id) {
+                    self.end_subagents(chat_id, cx);
                     self.record_session_use(chat_id, &run);
                     self.requeue_unread(run.steered);
                     self.save_tools(chat_id, &run.tools);
@@ -928,7 +998,7 @@ impl Workbench {
 
     // ---- agent changes ----
 
-    fn apply_change(
+    pub(super) fn apply_change(
         &mut self,
         chat_id: i64,
         change: agents::FileChange,
@@ -1302,7 +1372,7 @@ pub(crate) enum Approval {
 }
 
 /// Shows server paths instead of mount paths in a line of agent output.
-fn mount_text(pair: &Option<(String, String)>, s: &str) -> String {
+pub(super) fn mount_text(pair: &Option<(String, String)>, s: &str) -> String {
     match pair {
         Some((mount, root)) => s.replace(mount.as_str(), root),
         None => s.to_string(),

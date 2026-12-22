@@ -43,6 +43,7 @@ mod mcp_view;
 mod models;
 mod palette;
 mod pasted;
+mod project;
 mod recover;
 mod remote_ai;
 mod remote_dialog;
@@ -56,10 +57,12 @@ mod search_preview;
 mod settings_view;
 mod sidebar_view;
 mod skills;
+mod subagents;
 mod tab_drag;
 mod terminal_view;
 mod toast;
 mod usage_card;
+mod usage_page;
 mod watch;
 mod welcome;
 
@@ -107,6 +110,10 @@ actions!(
     [
         Save,
         OpenFolder,
+        OpenFolderInNewWindow,
+        OpenFile,
+        NewWindow,
+        CloseFolder,
         CloseTab,
         ReopenClosedTab,
         CloseOtherTabs,
@@ -301,6 +308,10 @@ pub struct ActiveRun {
     pub context_tokens: Option<u64>,
     /// Messages sent into the turn that the agent has not read yet.
     pub steered: Vec<Queued>,
+    /// The reply is over and only background subagents keep the run going.
+    pub waiting: bool,
+    /// The chat of each subagent this run started, by the CLI's id for it.
+    pub subagents: HashMap<String, i64>,
     pub _task: Task<()>,
 }
 
@@ -346,6 +357,12 @@ pub struct Workbench {
     pub(crate) unread: HashSet<i64>,
     /// The replies being written now, by chat.
     pub(crate) runs: HashMap<i64, ActiveRun>,
+    /// Subagents at work, by their chat id.
+    pub(crate) subs: HashMap<i64, subagents::SubRun>,
+    /// The parent of every subagent chat seen in the chat list.
+    pub(crate) sub_parents: HashMap<i64, i64>,
+    /// Chats whose subagent chats are unfolded in the chat list.
+    pub(crate) open_groups: HashSet<i64>,
     /// Commands the agent was refused, by chat; the chat asks the user what to do with them.
     pub(crate) approvals: HashMap<i64, PendingApproval>,
     /// What the user just allowed, applied to that chat's next turn only.
@@ -496,7 +513,7 @@ pub struct Workbench {
     pub(crate) settings: crate::settings::Settings,
     pub(crate) tool_input: Entity<InputState>,
     pub(crate) settings_filter: Entity<InputState>,
-    /// The open settings tab: an index into the categories, then About.
+    /// The open settings tab: an index into the categories, then Usage, Keyboard and About.
     pub(crate) settings_tab: usize,
     pub(crate) update_status: crate::update::UpdateStatus,
     /// When each account's usage was last read from the account itself (unix seconds).
@@ -505,6 +522,12 @@ pub struct Workbench {
     pub(crate) usage_fetching: std::collections::HashSet<i64>,
     /// Per Claude account, the `/usage` lines about limit resets it holds (from the last read).
     pub(crate) limit_resets: HashMap<i64, Vec<String>>,
+    /// Per Claude account, its weekly limits for some models only (from the last read).
+    pub(crate) model_weeks: HashMap<i64, Vec<agents::claude::ModelWeek>>,
+    /// When each account's usage was last read successfully (unix seconds).
+    pub(crate) usage_read: HashMap<i64, i64>,
+    /// Why the last read of an account's usage failed, until one succeeds.
+    pub(crate) usage_errors: HashMap<i64, String>,
     /// The minute (unix seconds / 60) usage countdowns were last drawn for.
     pub(crate) usage_minute: i64,
     pub(crate) settings_inputs: HashMap<&'static str, settings_view::SettingInput>,
@@ -629,10 +652,15 @@ pub struct Workbench {
     pub(crate) dragging_term: Option<u64>,
     pub(crate) term_order: Vec<u64>,
     /// The last session JSON written (`restore.rs`), so unchanged state is not rewritten.
-    pub(crate) session_saved: String,
+    /// With the setting it was written to.
+    pub(crate) session_saved: (String, String),
     /// True while the previous session's tabs are being reopened: nothing is saved then,
     /// so a half-restored state never replaces the saved one.
     pub(crate) restoring: bool,
+    /// The folder the chat on screen works in, when it belongs to another project.
+    pub(crate) chat_home: Option<PathBuf>,
+    /// The chat list shows the chats of every project.
+    pub(crate) all_chats: bool,
     /// The chat's "Agent changed N files" panel shows only its header (setting `changes_folded`).
     pub(crate) changes_folded: bool,
 }
@@ -645,9 +673,11 @@ pub(crate) fn data_root() -> PathBuf {
 impl Workbench {
     /// `folder` is what the app was started with; it is opened instead of the last one.
     /// `with_files`: it was started with files of this computer, so no server is reconnected.
+    /// `empty`: a new window, which starts without a folder.
     pub fn new(
         folder: Option<PathBuf>,
         with_files: bool,
+        empty: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -655,12 +685,6 @@ impl Workbench {
         let _ = std::fs::create_dir_all(root.join("accounts"));
         let _ = std::fs::create_dir_all(root.join("scratch"));
         let db = Db::open(&root.join("app.db")).expect("open database");
-        let session = crate::session::Session::from_json(
-            &db.get_setting(crate::session::SETTING)
-                .ok()
-                .flatten()
-                .unwrap_or_default(),
-        );
 
         let name_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("Account name (e.g. Work)"));
@@ -853,13 +877,14 @@ impl Workbench {
             })
             .collect();
         let chats = db.list_chats().unwrap_or_default();
+        let sub_parents = subagents::parents(&chats).collect();
         let allow_edits = db.get_setting("allow_edits").ok().flatten().as_deref() != Some("off");
         let workspace = db
             .get_setting("workspace")
             .ok()
             .flatten()
             .map(PathBuf::from)
-            .filter(|p| p.is_dir() && settings.bool("restore_workspace"));
+            .filter(|p| !empty && p.is_dir() && settings.bool("restore_workspace"));
 
         let panel_order = db
             .get_setting(crate::layout::ORDER_SETTING)
@@ -915,6 +940,9 @@ impl Workbench {
             parked: HashMap::new(),
             unread: HashSet::new(),
             runs: HashMap::new(),
+            subs: HashMap::new(),
+            sub_parents,
+            open_groups: HashSet::new(),
             approvals: HashMap::new(),
             grants: HashMap::new(),
             idle_choices: HashMap::new(),
@@ -1020,6 +1048,9 @@ impl Workbench {
             usage_asked: HashMap::new(),
             usage_fetching: Default::default(),
             limit_resets: HashMap::new(),
+            model_weeks: HashMap::new(),
+            usage_read: HashMap::new(),
+            usage_errors: HashMap::new(),
             usage_minute: 0,
             settings_inputs: HashMap::new(),
             settings_notice: String::new(),
@@ -1099,7 +1130,9 @@ impl Workbench {
             dragging_tab: None,
             dragging_term: None,
             term_order: Vec::new(),
-            session_saved: String::new(),
+            session_saved: Default::default(),
+            chat_home: None,
+            all_chats: false,
             restoring: false,
             changes_folded: false,
         };
@@ -1257,12 +1290,19 @@ impl Workbench {
         }
         let local = folder.is_some() || with_files;
         if let Some(dir) = folder.or(workspace) {
-            this.set_workspace(dir, window, cx);
+            this.open_local(dir, window, cx);
+            this.lsp_sync(window, cx);
         }
-        if this.settings.bool("restore_workspace") {
-            this.restore_session(session, window, cx);
-            if !local {
-                this.restore_remote(window, cx);
+        if this.settings.bool("restore_workspace") && !empty {
+            let mut session = this.load_session(this.project().as_deref());
+            match this.last_remote().filter(|_| !local) {
+                Some(last) => {
+                    let files = session.clone();
+                    session.tabs.clear();
+                    this.restore_session(session, window, cx);
+                    this.restore_remote(last, files, window, cx);
+                }
+                None => this.restore_session(session, window, cx),
             }
         }
         this.start_recovery(window, cx);
@@ -1378,6 +1418,14 @@ impl Render for Workbench {
         lsp_glue::register(root, cx)
             .on_action(cx.listener(|this, _: &Save, window, cx| this.save_active(window, cx)))
             .on_action(cx.listener(|this, _: &OpenFolder, window, cx| this.pick_folder(window, cx)))
+            .on_action(cx.listener(|this, _: &OpenFile, window, cx| this.pick_files(window, cx)))
+            .on_action(cx.listener(|this, _: &NewWindow, _w, cx| this.new_window(None, cx)))
+            .on_action(cx.listener(|this, _: &OpenFolderInNewWindow, window, cx| {
+                this.pick_folder_for_new_window(window, cx)
+            }))
+            .on_action(
+                cx.listener(|this, _: &CloseFolder, window, cx| this.close_folder(window, cx)),
+            )
             .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
                 if let Some(i) = this.focused_tab(window, cx) {
                     this.close_tab(i, window, cx);

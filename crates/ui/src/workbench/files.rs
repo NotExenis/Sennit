@@ -158,10 +158,12 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.remote.is_some() && !self.leave_workspace_ok(cx) {
+            return;
+        }
+        let from = self.project();
+        self.leave_project(window, cx);
         if self.remote.is_some() {
-            if !self.leave_workspace_ok(cx) {
-                return;
-            }
             self.tabs.clear();
             self.closed_tabs.clear();
             self.active = 0;
@@ -170,12 +172,16 @@ impl Workbench {
             self.remote_lost = false;
             let _ = self.db.set_setting("last_remote", "");
         }
+        self.open_local(dir, window, cx);
+        self.enter_project(from, window, cx);
+        self.lsp_sync(window, cx);
+    }
+
+    /// Shows local folder `dir` in the tree. The tabs and chats that belong to it are up to
+    /// the caller (see `enter_project`), and so is `lsp_sync` once those are right.
+    pub(crate) fn open_local(&mut self, dir: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         let _ = self.db.set_setting("workspace", &dir.to_string_lossy());
-        crate::recent::push(&mut self.recent, &dir.to_string_lossy());
-        let _ = self.db.set_setting(
-            crate::recent::SETTING,
-            &crate::recent::to_setting(&self.recent),
-        );
+        self.change_recent(|list| crate::recent::push(list, &dir.to_string_lossy()));
         self.tree.clear();
         self.expanded.clear();
         self.expanded.insert(dir.clone());
@@ -183,9 +189,9 @@ impl Workbench {
         self.sidebar = SidebarMode::Files;
         self.sidebar_closed = false;
         self.load_dir(dir, window, cx);
+        self.tree_selected = None;
         self.git = None;
         self.poll_git(window, cx);
-        self.lsp_sync(window, cx);
         cx.notify();
     }
 
@@ -219,10 +225,12 @@ impl Workbench {
             .remote
             .as_ref()
             .is_some_and(|r| r.label() == session.label());
+        if !same_host && !self.leave_workspace_ok(cx) {
+            return;
+        }
+        let from = self.project();
+        self.leave_project(window, cx);
         if !same_host {
-            if !self.leave_workspace_ok(cx) {
-                return;
-            }
             self.tabs.clear();
             self.closed_tabs.clear();
             self.active = 0;
@@ -250,6 +258,7 @@ impl Workbench {
         self.screen = Screen::Workbench;
         self.editor_notice.clear();
         self.load_dir(dir, window, cx);
+        self.enter_project(from, window, cx);
         self.lsp_sync(window, cx);
         self.recover_remote(window, cx);
         cx.notify();
@@ -261,6 +270,8 @@ impl Workbench {
         if self.remote.is_none() || !self.leave_workspace_ok(cx) {
             return;
         }
+        let from = self.project();
+        self.leave_project(window, cx);
         let Some(session) = self.remote.take() else {
             return;
         };
@@ -283,13 +294,15 @@ impl Workbench {
             .map(PathBuf::from)
             .filter(|p| p.is_dir());
         match last_local {
-            Some(dir) => self.set_workspace(dir, window, cx),
+            Some(dir) => self.open_local(dir, window, cx),
             None => {
                 self.workspace = None;
                 self.tree.clear();
                 self.expanded.clear();
             }
         }
+        self.enter_project(from, window, cx);
+        self.lsp_sync(window, cx);
         let label = session.label();
         self.editor_notice = format!("Disconnected from {label}.");
         cx.spawn_in(window, async move |this, cx| {

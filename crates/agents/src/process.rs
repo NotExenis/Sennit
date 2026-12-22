@@ -2,7 +2,7 @@
 //! stdout line by line into events.
 use crate::backend::{Run, RunInput};
 use crate::event::AgentEvent;
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::process::Stdio;
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -14,6 +14,10 @@ const STDERR_KEEP: usize = 16 * 1024;
 
 /// How long a finished turn waits for the CLI to start on a message that arrived as it ended.
 const HOLD: Duration = Duration::from_secs(20);
+
+/// How long a finished turn waits for the CLI to start on the report of a background subagent
+/// that ended during it (the agent may also have read that report already).
+const REPORT_HOLD: Duration = Duration::from_secs(3);
 
 /// Encodes one message sent during a run as the CLI's stdin line.
 pub(crate) type Encode = fn(&str) -> String;
@@ -27,6 +31,14 @@ struct Steering {
     held: Option<AgentEvent>,
     /// The CLI finished a turn with messages pending, so the next message it reports is one.
     between_turns: bool,
+    /// Subagents at work, and whether each runs in the background.
+    subagents: HashMap<String, bool>,
+    /// A background subagent ended since the CLI last started a turn.
+    unreported: bool,
+    /// The last turn is over and only subagents kept the run going.
+    waiting: bool,
+    /// How long to keep `held`.
+    hold: Duration,
 }
 
 impl Steering {
@@ -51,13 +63,57 @@ impl Steering {
             }
             AgentEvent::Started { .. } => {
                 self.held = None;
+                self.unreported = false;
+                self.waiting = false;
+                (Some(ev), false)
+            }
+            AgentEvent::SubagentStarted {
+                ref id, background, ..
+            } => {
+                self.subagents.insert(id.clone(), background);
+                if self.waiting {
+                    self.held = None;
+                }
+                (Some(ev), false)
+            }
+            AgentEvent::SubagentDone { ref id, .. } => {
+                if self.subagents.remove(id) == Some(true) {
+                    self.unreported = true;
+                }
+                // The CLI starts a turn for the last report. Should it not, the run ends here.
+                if self.waiting && self.subagents.is_empty() {
+                    self.held = Some(AgentEvent::Done {
+                        text: String::new(),
+                        is_error: false,
+                        session_id: None,
+                        cost_usd: None,
+                    });
+                    self.hold = HOLD;
+                }
                 (Some(ev), false)
             }
             AgentEvent::Done {
+                text,
+                is_error: false,
+                session_id,
+                ..
+            } if !self.subagents.is_empty() => {
+                // Whatever still runs when the turn ends is in the background now.
+                self.subagents.values_mut().for_each(|b| *b = true);
+                self.waiting = true;
+                self.between_turns = !self.pending.is_empty();
+                (Some(AgentEvent::TurnDone { text, session_id }), false)
+            }
+            AgentEvent::Done {
                 is_error: false, ..
-            } if !self.pending.is_empty() => {
+            } if !self.pending.is_empty() || self.unreported => {
+                self.between_turns = !self.pending.is_empty();
+                self.hold = if self.between_turns {
+                    HOLD
+                } else {
+                    REPORT_HOLD
+                };
                 self.held = Some(ev);
-                self.between_turns = true;
                 (None, false)
             }
             AgentEvent::Done { .. } | AgentEvent::Error(_) => {
@@ -192,7 +248,7 @@ fn spawn_inner(
                             finished |= end;
                         }
                         if steering.held.is_some() && !finished {
-                            hold_until = tokio::time::Instant::now() + HOLD;
+                            hold_until = tokio::time::Instant::now() + steering.hold;
                         }
                     }
                     msg = recv_opt(&mut input), if input.is_some() && stdin.is_some() => {
@@ -279,6 +335,22 @@ mod tests {
         if let Some(t) = line.strip_prefix("used:") {
             return vec![AgentEvent::InputUsed(t.into())];
         }
+        if let Some(id) = line.strip_prefix("sub:") {
+            return vec![AgentEvent::SubagentStarted {
+                id: id.into(),
+                title: String::new(),
+                kind: String::new(),
+                prompt: String::new(),
+                background: true,
+            }];
+        }
+        if let Some(id) = line.strip_prefix("subdone:") {
+            return vec![AgentEvent::SubagentDone {
+                id: id.into(),
+                ok: true,
+                report: None,
+            }];
+        }
         if line == "done" {
             return vec![AgentEvent::Done {
                 text: String::new(),
@@ -339,6 +411,70 @@ mod tests {
         assert_eq!(evs[1], AgentEvent::InputUsed("late".into()));
         assert!(matches!(evs[2], AgentEvent::Done { .. }));
         assert_eq!(evs.len(), 3, "the first turn's Done is not passed on");
+    }
+
+    fn kinds(evs: &[AgentEvent]) -> Vec<&'static str> {
+        evs.iter()
+            .map(|e| match e {
+                AgentEvent::Started { .. } => "start",
+                AgentEvent::SubagentStarted { .. } => "sub",
+                AgentEvent::SubagentDone { .. } => "subdone",
+                AgentEvent::TurnDone { .. } => "turn",
+                AgentEvent::Done { .. } => "done",
+                _ => "other",
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn the_run_goes_on_until_background_subagents_reported() {
+        let mut cmd = Command::new("sh");
+        cmd.args([
+            "-c",
+            "read a; echo start; echo sub:1; echo sub:2; echo done; echo subdone:1; echo start; \
+             echo done; echo subdone:2; echo start; echo done; read c; echo after",
+        ]);
+        let run = spawn_cli_steerable(cmd, "test", || line("first"), line, fake_parse).unwrap();
+        let evs = all_events(run).await;
+        assert_eq!(
+            kinds(&evs),
+            [
+                "start", "sub", "sub", "turn", "subdone", "start", "turn", "subdone", "start",
+                "done"
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_subagent_ending_during_a_turn_still_gets_its_report_read() {
+        let mut cmd = Command::new("sh");
+        // The first `done` comes after the subagent ended; the CLI then starts a turn for it.
+        cmd.args([
+            "-c",
+            "read a; echo start; echo sub:1; echo subdone:1; echo done; sleep 0.2; echo start; echo done",
+        ]);
+        let run = spawn_cli_steerable(cmd, "test", || line("first"), line, fake_parse).unwrap();
+        let evs = all_events(run).await;
+        assert_eq!(kinds(&evs), ["start", "sub", "subdone", "start", "done"]);
+    }
+
+    #[test]
+    fn a_foreground_subagent_does_not_delay_the_end() {
+        let mut s = Steering::default();
+        s.on_event(AgentEvent::SubagentStarted {
+            id: "1".into(),
+            title: String::new(),
+            kind: String::new(),
+            prompt: String::new(),
+            background: false,
+        });
+        s.on_event(AgentEvent::SubagentDone {
+            id: "1".into(),
+            ok: true,
+            report: None,
+        });
+        let done = fake_parse("done").remove(0);
+        assert_eq!(s.on_event(done.clone()), (Some(done), true));
     }
 
     #[test]

@@ -70,6 +70,10 @@ pub struct UsageRecord {
 pub struct Chat {
     pub id: i64,
     pub title: String,
+    /// The chat whose agent started this one, for a subagent's chat.
+    pub parent: Option<i64>,
+    /// The project it belongs to (see [`Db::set_chat_folder`]).
+    pub folder: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -159,14 +163,14 @@ pub struct Db {
 
 impl Db {
     pub fn open(path: &Path) -> Result<Self> {
-        Self::init(Connection::open(path)?)
+        Self::init(Connection::open(path)?, path.parent())
     }
 
     pub fn open_in_memory() -> Result<Self> {
-        Self::init(Connection::open_in_memory()?)
+        Self::init(Connection::open_in_memory()?, None)
     }
 
-    fn init(conn: Connection) -> Result<Self> {
+    fn init(conn: Connection, data_dir: Option<&Path>) -> Result<Self> {
         conn.execute_batch(
             "PRAGMA foreign_keys = ON;
             CREATE TABLE IF NOT EXISTS accounts (
@@ -239,12 +243,12 @@ impl Db {
             );",
         )?;
         let db = Self { conn };
-        db.migrate()?;
+        db.migrate(data_dir)?;
         Ok(db)
     }
 
     /// Adds columns introduced after the first release to existing databases.
-    fn migrate(&self) -> Result<()> {
+    fn migrate(&self, data_dir: Option<&Path>) -> Result<()> {
         let has_cwd = self
             .conn
             .prepare("SELECT 1 FROM pragma_table_info('chat_sessions') WHERE name = 'cwd'")?
@@ -273,6 +277,17 @@ impl Db {
                  ALTER TABLE chat_sessions ADD COLUMN context_tokens INTEGER;",
             )?;
         }
+        let has_parent = self
+            .conn
+            .prepare("SELECT 1 FROM pragma_table_info('chats') WHERE name = 'parent_id'")?
+            .exists([])?;
+        if !has_parent {
+            self.conn.execute_batch(
+                "ALTER TABLE chats ADD COLUMN parent_id INTEGER
+                 REFERENCES chats(id) ON DELETE CASCADE;
+                 CREATE INDEX IF NOT EXISTS chats_parent ON chats(parent_id);",
+            )?;
+        }
         let has_account = self
             .conn
             .prepare("SELECT 1 FROM pragma_table_info('chats') WHERE name = 'account_id'")?
@@ -282,6 +297,43 @@ impl Db {
                 "ALTER TABLE chats ADD COLUMN account_id INTEGER
                  REFERENCES accounts(id) ON DELETE SET NULL",
                 [],
+            )?;
+        }
+        let has_folder = self
+            .conn
+            .prepare("SELECT 1 FROM pragma_table_info('chats') WHERE name = 'folder'")?
+            .exists([])?;
+        if !has_folder {
+            self.conn
+                .execute("ALTER TABLE chats ADD COLUMN folder TEXT", [])?;
+            self.guess_chat_folders(data_dir)?;
+        }
+        Ok(())
+    }
+
+    /// Gives chats from before `chats.folder` the folder their agent last worked in. Folders
+    /// inside the app's own `data_dir` (the scratch folder, server mounts) are not projects.
+    fn guess_chat_folders(&self, data_dir: Option<&Path>) -> Result<()> {
+        self.conn.execute(
+            "UPDATE chats SET folder = (
+                SELECT g.folder FROM attempts a JOIN attempt_groups g ON g.id = a.group_id
+                WHERE a.chat_id = chats.id LIMIT 1)",
+            [],
+        )?;
+        let mut stmt = self.conn.prepare(
+            "SELECT chat_id, cwd FROM chat_sessions WHERE cwd != ''
+             ORDER BY coalesce(used_at, 0) DESC, rowid DESC",
+        )?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
+        for row in rows {
+            let (chat, cwd) = row?;
+            if data_dir.is_some_and(|d| Path::new(&cwd).starts_with(d)) {
+                continue;
+            }
+            // The first one found (the latest) stays.
+            self.conn.execute(
+                "UPDATE chats SET folder = ?2 WHERE id = ?1 AND folder IS NULL",
+                params![chat, cwd],
             )?;
         }
         Ok(())
@@ -365,24 +417,43 @@ impl Db {
         Ok(Chat {
             id: self.conn.last_insert_rowid(),
             title: title.into(),
+            parent: None,
+            folder: None,
+        })
+    }
+
+    /// A chat for a subagent of chat `parent`. It is deleted together with that chat.
+    pub fn create_sub_chat(&self, parent: i64, title: &str) -> Result<Chat> {
+        self.conn.execute(
+            "INSERT INTO chats (title, parent_id) VALUES (?1, ?2)",
+            params![title, parent],
+        )?;
+        Ok(Chat {
+            id: self.conn.last_insert_rowid(),
+            title: title.into(),
+            parent: Some(parent),
+            folder: None,
         })
     }
 
     /// Most recently active first.
     pub fn list_chats(&self) -> Result<Vec<Chat>> {
-        let mut stmt = self
-            .conn
-            .prepare("SELECT id, title FROM chats ORDER BY updated_at DESC, id DESC")?;
+        let mut stmt = self.conn.prepare(
+            "SELECT id, title, parent_id, folder FROM chats ORDER BY updated_at DESC, id DESC",
+        )?;
         let rows = stmt.query_map([], |r| {
             Ok(Chat {
                 id: r.get(0)?,
                 title: r.get(1)?,
+                parent: r.get(2)?,
+                folder: r.get(3)?,
             })
         })?;
         Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
 
-    /// Chats whose title or any message contains `query` (case-insensitive).
+    /// Chats whose title or any message contains `query` (case-insensitive), and the parents of
+    /// the subagent chats among them.
     pub fn search_chats(&self, query: &str) -> Result<Vec<Chat>> {
         let escaped = query
             .replace('\\', "\\\\")
@@ -390,16 +461,21 @@ impl Db {
             .replace('_', "\\_");
         let pattern = format!("%{escaped}%");
         let mut stmt = self.conn.prepare(
-            "SELECT c.id, c.title FROM chats c
-             WHERE c.title LIKE ?1 ESCAPE '\\'
-                OR EXISTS (SELECT 1 FROM messages m
-                           WHERE m.chat_id = c.id AND m.content LIKE ?1 ESCAPE '\\')
+            "WITH hits AS (
+                SELECT c.id, c.parent_id FROM chats c
+                WHERE c.title LIKE ?1 ESCAPE '\\'
+                   OR EXISTS (SELECT 1 FROM messages m
+                              WHERE m.chat_id = c.id AND m.content LIKE ?1 ESCAPE '\\'))
+             SELECT c.id, c.title, c.parent_id, c.folder FROM chats c
+             WHERE c.id IN (SELECT id FROM hits) OR c.id IN (SELECT parent_id FROM hits)
              ORDER BY c.updated_at DESC, c.id DESC",
         )?;
         let rows = stmt.query_map(params![pattern], |r| {
             Ok(Chat {
                 id: r.get(0)?,
                 title: r.get(1)?,
+                parent: r.get(2)?,
+                folder: r.get(3)?,
             })
         })?;
         Ok(rows.collect::<std::result::Result<_, _>>()?)
@@ -415,6 +491,38 @@ impl Db {
             Some(r) => r.get(0)?,
             None => None,
         })
+    }
+
+    /// A chat's title, if the chat still exists.
+    pub fn chat_title(&self, chat_id: i64) -> Result<Option<String>> {
+        let mut stmt = self.conn.prepare("SELECT title FROM chats WHERE id = ?1")?;
+        let mut rows = stmt.query(params![chat_id])?;
+        Ok(match rows.next()? {
+            Some(r) => Some(r.get(0)?),
+            None => None,
+        })
+    }
+
+    /// The project a chat belongs to, if it has one.
+    pub fn chat_folder(&self, chat_id: i64) -> Result<Option<String>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT folder FROM chats WHERE id = ?1")?;
+        let mut rows = stmt.query(params![chat_id])?;
+        Ok(match rows.next()? {
+            Some(r) => r.get(0)?,
+            None => None,
+        })
+    }
+
+    /// Puts a chat in a project: the path of a local folder, or any other text that names one
+    /// (the UI uses `ssh:<host>:<path>`). Does not count as activity in the chat.
+    pub fn set_chat_folder(&self, chat_id: i64, folder: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE chats SET folder = ?2 WHERE id = ?1",
+            params![chat_id, folder],
+        )?;
+        Ok(())
     }
 
     /// What chats were started with (opaque text), for the chats that have something.
@@ -560,9 +668,10 @@ impl Db {
             return Ok(None);
         }
         let by_session = "SELECT chat_id FROM chat_sessions WHERE session_id = ?1";
-        let by_title = "SELECT id FROM chats WHERE lower(title) = lower(?1)
+        let by_title = "SELECT id FROM chats WHERE parent_id IS NULL AND lower(title) = lower(?1)
              ORDER BY updated_at DESC, id DESC LIMIT 1";
-        let by_part = "SELECT id FROM chats WHERE instr(lower(title), lower(?1)) > 0
+        let by_part = "SELECT id FROM chats
+             WHERE parent_id IS NULL AND instr(lower(title), lower(?1)) > 0
              ORDER BY updated_at DESC, id DESC LIMIT 1";
         for sql in [by_session, by_title, by_part] {
             if let Some(id) = self.first_id(sql, what)? {
@@ -997,6 +1106,34 @@ mod tests {
     }
 
     #[test]
+    fn subagent_chats_belong_to_their_chat() {
+        let db = Db::open_in_memory().unwrap();
+        let main = db.create_chat("Fix the parser").unwrap();
+        let other = db.create_chat("Other").unwrap();
+        let sub = db.create_sub_chat(main.id, "Read the tests").unwrap();
+        db.add_message(sub.id, Role::Assistant, "found a mango", None)
+            .unwrap();
+        let listed = db.list_chats().unwrap();
+        let found = listed.iter().find(|c| c.id == sub.id).unwrap();
+        assert_eq!(found.parent, Some(main.id));
+        // A hit in the subagent's chat brings its parent along.
+        let mut hits: Vec<i64> = db
+            .search_chats("mango")
+            .unwrap()
+            .iter()
+            .map(|c| c.id)
+            .collect();
+        hits.sort();
+        assert_eq!(hits, [main.id, sub.id]);
+        // Resuming by title never picks a subagent.
+        assert_eq!(db.find_chat("read the tests").unwrap(), None);
+        db.delete_chat(main.id).unwrap();
+        let left: Vec<i64> = db.list_chats().unwrap().iter().map(|c| c.id).collect();
+        assert_eq!(left, [other.id]);
+        assert!(db.messages(sub.id).unwrap().is_empty());
+    }
+
+    #[test]
     fn usage_upserts_and_notes_roundtrip() {
         let db = Db::open_in_memory().unwrap();
         let a = db.add_account("a", Provider::Claude, "/x/1").unwrap();
@@ -1117,7 +1254,7 @@ mod tests {
                 session_id TEXT NOT NULL, PRIMARY KEY (chat_id, account_id));",
         )
         .unwrap();
-        let db = Db::init(conn).unwrap();
+        let db = Db::init(conn, None).unwrap();
         let a = db.add_account("a", Provider::Claude, "/x").unwrap();
         let chat = db.create_chat("t").unwrap();
         db.set_chat_account(chat.id, a.id).unwrap();
@@ -1129,6 +1266,53 @@ mod tests {
         );
         assert_eq!(db.session_use(chat.id, a.id, "/w").unwrap(), None);
         assert!(db.chat_options().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_chat_stays_in_its_project() {
+        let db = Db::open_in_memory().unwrap();
+        let chat = db.create_chat("t").unwrap();
+        assert_eq!(db.chat_folder(chat.id).unwrap(), None);
+        assert_eq!(db.chat_title(chat.id).unwrap().as_deref(), Some("t"));
+        assert_eq!(db.chat_title(chat.id + 1).unwrap(), None);
+        db.set_chat_folder(chat.id, "/w").unwrap();
+        assert_eq!(db.chat_folder(chat.id).unwrap().as_deref(), Some("/w"));
+        assert_eq!(db.list_chats().unwrap()[0].folder.as_deref(), Some("/w"));
+        let found = db.search_chats("t").unwrap();
+        assert_eq!(found[0].folder.as_deref(), Some("/w"));
+    }
+
+    #[test]
+    fn older_chats_get_the_folder_they_worked_in() {
+        let db = Db::open_in_memory().unwrap();
+        let a = db.add_account("a", Provider::Claude, "/x").unwrap();
+        let b = db.add_account("b", Provider::Claude, "/y").unwrap();
+        let ids: Vec<i64> = (0..4).map(|_| db.create_chat("t").unwrap().id).collect();
+        // The one used last counts, not the one added last.
+        db.set_session(ids[0], a.id, "s", "/new").unwrap();
+        db.set_session(ids[0], b.id, "s", "/old").unwrap();
+        db.conn
+            .execute(
+                "UPDATE chat_sessions SET used_at = CASE cwd WHEN '/new' THEN 9 ELSE 5 END",
+                [],
+            )
+            .unwrap();
+        db.set_session(ids[1], a.id, "s", "/data/scratch").unwrap();
+        let g = db.create_attempt_group("/proj", "/proj", "c", "p", "");
+        let g = g.unwrap();
+        db.add_attempt(g.id, ids[2], "a", "/data/attempts/1/1")
+            .unwrap();
+        db.set_session(ids[2], a.id, "s", "/data/attempts/1/1")
+            .unwrap();
+        db.conn
+            .execute_batch("ALTER TABLE chats DROP COLUMN folder")
+            .unwrap();
+        db.migrate(Some(Path::new("/data"))).unwrap();
+        let folder = |i: usize| db.chat_folder(ids[i]).unwrap();
+        assert_eq!(folder(0).as_deref(), Some("/new"));
+        assert_eq!(folder(1), None);
+        assert_eq!(folder(2).as_deref(), Some("/proj"));
+        assert_eq!(folder(3), None);
     }
 
     #[test]

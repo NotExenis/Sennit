@@ -24,6 +24,10 @@ impl Workbench {
                 )
             })
             .collect();
+        if ids.iter().any(|(_, p, _)| *p == Provider::Claude) {
+            cx.spawn(async move |_, _| bridge::run(agents::claude::probe()).await)
+                .detach();
+        }
         for (id, provider, dir) in ids {
             cx.spawn_in(window, async move |this, cx| {
                 let ok = bridge::run(async move { provider::is_logged_in(provider, &dir).await })
@@ -69,8 +73,18 @@ impl Workbench {
                 .and_then(|r| r);
                 this.update(cx, |this, cx| {
                     this.usage_fetching.remove(&id);
-                    let Ok(report) = res else { return };
-                    this.limit_resets.insert(id, report.limit_resets.clone());
+                    let report = match res {
+                        Ok(r) => r,
+                        Err(e) => {
+                            this.usage_errors.insert(id, e);
+                            cx.notify();
+                            return;
+                        }
+                    };
+                    this.usage_errors.remove(&id);
+                    this.usage_read.insert(id, crate::usage::now());
+                    this.limit_resets.insert(id, report.limit_resets);
+                    this.model_weeks.insert(id, report.model_weeks);
                     let five_hour = report.session_percent.map(|p| p / 100.0);
                     let seven_day = report.week_percent.map(|p| p / 100.0);
                     // `/usage` is the account's own current answer: a status left over from an
@@ -155,6 +169,8 @@ impl Workbench {
             r.account.dir.clone().into(),
         )];
         let title = format!("limit reset: {}", r.account.name);
+        // The terminal is on the workbench; the button may have been pressed in Settings.
+        self.screen = Screen::Workbench;
         self.run_in_terminal_with_env(
             agents::claude::limit_reset_command(),
             title,
