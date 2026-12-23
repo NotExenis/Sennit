@@ -4,7 +4,7 @@
 use super::files::file_name;
 use super::{
     chat_tabs, CloseFolder, CloseTab, NewFile, NewWindow, OpenFile, OpenFolder,
-    OpenFolderInNewWindow, Save, Screen, ShowSettings, SidebarMode, Workbench,
+    OpenFolderInNewWindow, Queued, Save, Screen, ShowSettings, SidebarMode, Workbench,
 };
 use crate::session::{self, Session};
 use gpui_kit::assets::IconName;
@@ -173,6 +173,25 @@ impl Workbench {
                     title,
                 });
             }
+        }
+        for (id, text, files, queued) in &s.unsent {
+            // A chat shown since the start has the newer version in memory.
+            let known = *id == self.current || self.parked.contains_key(id);
+            let Some(chat_id) = id.filter(|_| !known && tabs.iter().any(|t| t.id == *id)) else {
+                continue;
+            };
+            let draft = chat_tabs::ParkedChat {
+                text: text.clone(),
+                files: files.clone(),
+                ..Default::default()
+            };
+            self.parked.insert(*id, draft);
+            let queued = queued.iter().cloned();
+            self.queued.extend(queued.map(|(text, files)| Queued {
+                chat_id,
+                text,
+                files,
+            }));
         }
         let last = tabs.last().and_then(|t| t.id);
         let to = s.chat.and_then(|id| {

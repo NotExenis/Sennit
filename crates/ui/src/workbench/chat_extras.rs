@@ -63,7 +63,7 @@ impl Workbench {
     /// Puts a sent message back in the composer (with its attachments). Sending it then
     /// replaces that message and everything after it.
     pub(crate) fn edit_message(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
-        if self.run_here().is_some() {
+        if self.run_here().is_some() || self.draft_in_the_way(cx) {
             return;
         }
         let Some(m) = self
@@ -81,6 +81,24 @@ impl Workbench {
             s.focus(window, cx);
         });
         cx.notify();
+    }
+
+    /// Whether the composer holds something that editing a message would overwrite. Says so.
+    pub(crate) fn draft_in_the_way(&mut self, cx: &mut Context<Self>) -> bool {
+        let draft =
+            !self.chat_input.read(cx).value().trim().is_empty() || !self.attachments.is_empty();
+        if draft {
+            self.notice = "Send or clear what you are writing first.".into();
+            cx.notify();
+        }
+        draft
+    }
+
+    /// Another message goes out in the chat, so what is in the composer replaces nothing.
+    pub(crate) fn drop_edit(&mut self, chat_id: i64) {
+        if self.current == Some(chat_id) {
+            self.editing = None;
+        }
     }
 
     pub(crate) fn cancel_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {

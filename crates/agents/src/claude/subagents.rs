@@ -1,4 +1,4 @@
-//! Subagents in the Claude CLI's output. Their messages carry `parent_tool_use_id` (the id of
+//! Subagents and background commands in the Claude CLI's output. Subagents'  messages carry `parent_tool_use_id` (the id of
 //! the `Agent` call that started them) and `task_*` system events tell when they start and end,
 //! which can be long after the main agent's reply. A subagent given more work (`SendMessage`)
 //! starts again under the id of that call, while its messages keep the id of the `Agent` call,
@@ -42,6 +42,16 @@ fn only_noted_a_task(v: &Value) -> bool {
         && v["is_error"] != true
 }
 
+/// The main agent's shell commands in the background. A subagent's own ones end with it.
+fn commands(v: &Value) -> Option<AgentEvent> {
+    let own = |t: &&Value| t["task_type"] == "local_bash" && t["parent_task_id"].is_null();
+    let name = |t: &Value| text(&t["description"]).unwrap_or_default();
+    let tasks = v["tasks"].as_array()?;
+    Some(AgentEvent::BackgroundCommands(
+        tasks.iter().filter(own).map(name).collect(),
+    ))
+}
+
 fn text(v: &Value) -> Option<String> {
     v.as_str().filter(|s| !s.trim().is_empty()).map(Into::into)
 }
@@ -60,6 +70,9 @@ impl Tracker {
         if let (Some("system"), Some("task_started" | "task_notification")) = kind {
             return self.task(&v).into_iter().collect();
         }
+        if kind == (Some("system"), Some("background_tasks_changed")) {
+            return commands(&v).into_iter().collect();
+        }
         if !self.begun && only_noted_a_task(&v) {
             return vec![];
         }
@@ -71,6 +84,13 @@ impl Tracker {
             self.note_calls(&v);
         }
         let mut out = parse_line(line);
+        // The CLI's own commands (`/context`) are not echoed, only answered.
+        if let Some(c) = v["local_command"]
+            .as_str()
+            .filter(|_| v["type"] == "result")
+        {
+            out.insert(0, AgentEvent::InputUsed(format!("/{c}")));
+        }
         out.extend(self.answered(&v));
         out
     }
@@ -370,17 +390,50 @@ mod tests {
 
     #[test]
     fn a_leftover_background_command_does_not_end_the_turn() {
+        for raw in [
+            include_str!("../../tests/fixtures/claude_resume_leftover_task.jsonl"),
+            // A subagent and two commands: more than one such turn.
+            include_str!("../../tests/fixtures/claude_resume_leftover_subagent.jsonl"),
+        ] {
+            let done: Vec<_> = events(raw)
+                .into_iter()
+                .filter_map(|e| match e {
+                    AgentEvent::Done { text, .. } => Some(text),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(done, ["5"], "only the answer to the prompt ends the turn");
+        }
+    }
+
+    #[test]
+    fn background_commands_are_listed_while_they_run() {
         let evs = events(include_str!(
-            "../../tests/fixtures/claude_resume_leftover_task.jsonl"
+            "../../tests/fixtures/claude_background_commands.jsonl"
         ));
-        let done: Vec<_> = evs
+        let course: Vec<String> = evs
             .iter()
             .filter_map(|e| match e {
-                AgentEvent::Done { text, .. } => Some(text.as_str()),
+                AgentEvent::BackgroundCommands(c) => Some(c.join(", ")),
+                AgentEvent::Done { .. } => Some("done".into()),
                 _ => None,
             })
             .collect();
-        assert_eq!(done, ["5"], "only the answer to the prompt ends the turn");
+        let (a, b) = (
+            "Sleep 6 seconds then echo a",
+            "Sleep 15 seconds then echo b",
+        );
+        let both = format!("{a}, {b}");
+        // Two replies while both run, then one for each that ends.
+        assert_eq!(course, [a, &both, "done", "done", b, "done", "", "done"]);
+    }
+
+    #[test]
+    fn a_subagents_own_command_is_not_waited_for() {
+        let evs = events(
+            r#"{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"b","task_type":"local_bash","description":"x","parent_task_id":"a"}]}"#,
+        );
+        assert_eq!(evs, [AgentEvent::BackgroundCommands(vec![])]);
     }
 
     #[test]
@@ -388,7 +441,10 @@ mod tests {
         let evs = events(
             r###"{"type":"result","subtype":"success","is_error":false,"num_turns":0,"result":"## Context Usage","local_command":"context"}"###,
         );
-        assert!(matches!(&evs[..], [AgentEvent::Done { .. }]));
+        assert!(matches!(
+            &evs[..],
+            [AgentEvent::InputUsed(c), AgentEvent::Done { .. }] if c == "/context"
+        ));
     }
 
     #[test]

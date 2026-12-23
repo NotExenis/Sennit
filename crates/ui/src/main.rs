@@ -109,6 +109,11 @@ fn main() {
             }
         })
         .detach();
+        cx.on_app_quit(|_| {
+            agents::end_all();
+            async {}
+        })
+        .detach();
         cx.activate(true);
     });
 }

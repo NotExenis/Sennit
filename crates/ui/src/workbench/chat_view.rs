@@ -235,7 +235,11 @@ impl Workbench {
                         .danger()
                         .small()
                         .icon(Icon::new(IconName::Square))
-                        .tooltip("Stop")
+                        .tooltip(if run.waiting {
+                            "Stop what runs in the background"
+                        } else {
+                            "Stop"
+                        })
                         .on_click(cx.listener(|this, _, _w, cx| this.stop(cx))),
                 )
                 .into_any_element()
@@ -524,8 +528,10 @@ impl Workbench {
             );
         }
         if busy {
-            let hint = if self.run_here().is_some_and(|r| r.waiting) {
-                "Enter sends it now, the subagents keep working"
+            let hint = if self.run_outdated(current) {
+                "Enter sends it with your new settings and ends what runs in the background"
+            } else if self.run_here().is_some_and(|r| r.waiting) {
+                "Enter sends it now, what runs in the background goes on"
             } else {
                 "Enter queues a message for after this reply · Ctrl+Enter sends it now"
             };
@@ -537,6 +543,11 @@ impl Workbench {
     /// Asks what to do with commands the agent was refused.
     fn approval_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let p = self.approvals.get(&self.current?)?;
+        let waiting = self.run_here().map(|r| r.waiting);
+        // The agent works on something new: ask again once it is done.
+        if waiting == Some(false) {
+            return None;
+        }
         let theme = cx.theme().clone();
         let mut lines = div().flex().flex_col().gap_0p5();
         for d in p.denials.iter().take(3) {
@@ -559,6 +570,14 @@ impl Workbench {
                     .text_xs()
                     .text_color(theme.muted_foreground)
                     .child(format!("and {} more", p.denials.len() - 3)),
+            );
+        }
+        if waiting == Some(true) {
+            lines = lines.child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child("Allowing it ends what runs in the background."),
             );
         }
         let any_removal = p.denials.iter().any(|d| d.is_removal());

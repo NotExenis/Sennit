@@ -83,9 +83,10 @@ impl Render for ChatLog {
                     .iter()
                     .map(|t| (t.summary.clone(), t.ok, t.at))
                     .collect(),
-                idle: match wb.working_subagents(wb.current) {
-                    n if n > 0 && r.waiting => super::subagents::waiting_text(n),
-                    _ => "Thinking…".into(),
+                idle: if r.waiting {
+                    super::subagents::waiting_text(wb.working_subagents(wb.current), &r.commands)
+                } else {
+                    "Thinking…".into()
                 },
             });
             let streaming = streaming.or_else(|| {
@@ -237,7 +238,7 @@ fn message_row(
             .text_xs()
             .text_color(theme.muted_foreground)
             .child(div().flex_1().h(px(1.)).bg(theme.border))
-            .child(m.content.clone())
+            .child(div().min_w_0().child(m.content.clone()))
             .child(div().flex_1().h(px(1.)).bg(theme.border))
             .into_any_element(),
         Role::Tool if !show_tools => div().into_any_element(),
@@ -346,7 +347,12 @@ impl Workbench {
             for t in &run.tools {
                 t.ok.hash(&mut h);
             }
-            (run.waiting, self.working_subagents(self.current)).hash(&mut h);
+            (
+                run.waiting,
+                self.working_subagents(self.current),
+                &run.commands,
+            )
+                .hash(&mut h);
         } else if let Some(sub) = self.current.and_then(|id| self.subs.get(&id)) {
             1u8.hash(&mut h);
             for t in &sub.tools {

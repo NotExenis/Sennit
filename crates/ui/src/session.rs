@@ -35,6 +35,10 @@ pub struct SavedWindow {
     pub maximized: bool,
 }
 
+/// What was written in a chat (`None`: the new one) but not sent: the composer's text and
+/// attachments, then the queued messages with theirs.
+pub type Unsent = (Option<i64>, String, Vec<String>, Vec<(String, Vec<String>)>);
+
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Session {
     /// The local folder the tabs belong to.
@@ -47,6 +51,7 @@ pub struct Session {
     pub chat: Option<i64>,
     /// Chats open as tabs, in order.
     pub chats: Vec<i64>,
+    pub unsent: Vec<Unsent>,
     pub chat_open: bool,
     pub terminal_open: bool,
     pub window: Option<SavedWindow>,
@@ -67,6 +72,7 @@ impl Session {
             "sidebar": self.sidebar,
             "chat": self.chat,
             "chats": self.chats,
+            "unsent": self.unsent,
             "chat_open": self.chat_open,
             "terminal_open": self.terminal_open,
             "window": self.window.map(|w| json!({
@@ -125,6 +131,7 @@ impl Session {
                 .as_array()
                 .map(|a| a.iter().filter_map(Value::as_i64).take(MAX_TABS).collect())
                 .unwrap_or_default(),
+            unsent: serde_json::from_value(v["unsent"].clone()).unwrap_or_default(),
             chat_open: v["chat_open"].as_bool().unwrap_or(false),
             terminal_open: v["terminal_open"].as_bool().unwrap_or(false),
             window,
@@ -168,6 +175,15 @@ mod tests {
             sidebar: "git".into(),
             chat: Some(7),
             chats: vec![3, 7],
+            unsent: vec![
+                (None, "draft".into(), vec![], vec![]),
+                (
+                    Some(7),
+                    String::new(),
+                    vec!["a.rs".into()],
+                    vec![("next".into(), vec![])],
+                ),
+            ],
             chat_open: true,
             terminal_open: true,
             window: Some(SavedWindow {

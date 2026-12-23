@@ -56,10 +56,22 @@ pub(crate) fn title(task: &str, kind: &str) -> String {
     }
 }
 
-pub(crate) fn waiting_text(n: usize) -> String {
-    match n {
-        1 => "Waiting for 1 subagent…".into(),
-        n => format!("Waiting for {n} subagents…"),
+/// What a chat waits for once its reply is over: subagents and background commands.
+pub(crate) fn waiting_text(subagents: usize, commands: &[String]) -> String {
+    let subs = match subagents {
+        1 => "1 subagent".into(),
+        n => format!("{n} subagents"),
+    };
+    let cmds = match commands {
+        [one] if !one.is_empty() && subagents == 0 => format!("a background command: {one}"),
+        [_] => "1 background command".into(),
+        many => format!("{} background commands", many.len()),
+    };
+    match (subagents, commands.len()) {
+        (0, 0) => "Thinking…".into(),
+        (_, 0) => format!("Waiting for {subs}…"),
+        (0, _) => format!("Waiting for {cmds}…"),
+        _ => format!("Waiting for {subs} and {cmds}…"),
     }
 }
 
@@ -306,6 +318,20 @@ mod tests {
             parent,
             folder: None,
         }
+    }
+
+    #[core::prelude::v1::test]
+    fn the_chat_says_what_it_waits_for() {
+        let cmds = ["Build".to_string(), String::new()];
+        assert_eq!(waiting_text(2, &[]), "Waiting for 2 subagents…");
+        assert_eq!(
+            waiting_text(0, &cmds[..1]),
+            "Waiting for a background command: Build…"
+        );
+        assert_eq!(
+            waiting_text(1, &cmds),
+            "Waiting for 1 subagent and 2 background commands…"
+        );
     }
 
     #[core::prelude::v1::test]

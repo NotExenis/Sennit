@@ -1,21 +1,17 @@
 use crate::event::{AgentEvent, RunRequest};
 use tokio::sync::mpsc;
-use tokio::task::JoinHandle;
 
-/// A running turn. Dropping it cancels the run and kills the CLI process.
+/// A running turn. Dropping it cancels the run and ends the CLI process, with the commands it
+/// runs in the background.
 pub struct Run {
     rx: mpsc::Receiver<AgentEvent>,
-    task: JoinHandle<()>,
     input: Option<RunInput>,
 }
 
 impl Run {
-    pub(crate) fn new(rx: mpsc::Receiver<AgentEvent>, task: JoinHandle<()>) -> Self {
-        Self {
-            rx,
-            task,
-            input: None,
-        }
+    /// `rx` is all that keeps the run going: its task ends once this is dropped.
+    pub(crate) fn new(rx: mpsc::Receiver<AgentEvent>) -> Self {
+        Self { rx, input: None }
     }
 
     pub(crate) fn with_input(mut self, input: RunInput) -> Self {
@@ -31,12 +27,6 @@ impl Run {
     /// A handle for sending more messages while the run works, if the CLI can take them.
     pub fn input(&self) -> Option<RunInput> {
         self.input.clone()
-    }
-}
-
-impl Drop for Run {
-    fn drop(&mut self) {
-        self.task.abort();
     }
 }
 

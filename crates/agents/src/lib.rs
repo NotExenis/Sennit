@@ -19,3 +19,4 @@ pub use exe::{find_program, program, quiet, quiet_std};
 pub use permissions::{
     is_removal, is_removal_rule, removal_rules, removal_rules_except, Denial, DENIAL_GUIDANCE,
 };
+pub use process::end_all;

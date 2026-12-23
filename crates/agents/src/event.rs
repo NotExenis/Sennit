@@ -136,8 +136,11 @@ pub enum AgentEvent {
         ok: bool,
         report: Option<String>,
     },
-    /// The reply is complete, but subagents still work in the background. The run goes on:
-    /// the agent replies again (after a new `Started`) when they report back.
+    /// The shell commands now running in the background, by their descriptions. Sent whenever
+    /// that changes. The agent hears of it when one ends.
+    BackgroundCommands(Vec<String>),
+    /// The reply is complete, but subagents or commands still work in the background. The run
+    /// goes on: the agent replies again (after a new `Started`) when they report back.
     TurnDone {
         text: String,
         session_id: Option<String>,

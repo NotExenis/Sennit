@@ -292,6 +292,14 @@ pub struct Grants {
     pub removals: Vec<String>,
 }
 
+/// What a run was started with and cannot change: a message for other settings needs a new run.
+#[derive(Clone, PartialEq)]
+pub struct RunSetup {
+    pub account: i64,
+    pub choice: models::Choice,
+    pub allow_edits: bool,
+}
+
 /// A chat's turn while it streams. Dropping it cancels the CLI process.
 pub struct ActiveRun {
     pub account: Account,
@@ -300,16 +308,23 @@ pub struct ActiveRun {
     /// Working directory the CLI session ran in (sessions are tied to it).
     pub cwd: PathBuf,
     pub tools: Vec<ToolCard>,
-    /// Calls the CLI refused during this turn.
+    pub setup: RunSetup,
+    /// Calls the CLI refused during this run.
     pub denied: Vec<agents::Denial>,
+    /// How many of `denied` the user was already asked about.
+    pub asked: usize,
     /// Sends messages into the turn, when the CLI takes them (Claude).
     pub input: Option<agents::RunInput>,
     /// Size of the conversation after the agent's latest step, when the CLI reports it.
     pub context_tokens: Option<u64>,
     /// Messages sent into the turn that the agent has not read yet.
     pub steered: Vec<Queued>,
-    /// The reply is over and only background subagents keep the run going.
+    /// The reply is over and only background subagents or commands keep the run going.
     pub waiting: bool,
+    /// Shell commands running in the background, by their descriptions.
+    pub commands: Vec<String>,
+    /// A reply of this run is stored already.
+    pub replied: bool,
     /// The chat of each subagent this run started, by the CLI's id for it.
     pub subagents: HashMap<String, i64>,
     pub _task: Task<()>,

@@ -198,8 +198,9 @@ impl Workbench {
 
     fn attempt_state(&self, e: &Entry) -> State {
         match e.row.chat_id {
-            Some(id) if self.runs.contains_key(&id) => State::Working,
+            Some(id) if self.runs.get(&id).is_some_and(|r| !r.waiting) => State::Working,
             Some(id) if self.approvals.contains_key(&id) => State::Asking,
+            Some(id) if self.runs.contains_key(&id) => State::Working,
             _ if e.checking => State::Checking,
             _ => State::Done,
         }

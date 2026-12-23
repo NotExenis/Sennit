@@ -1,0 +1,11 @@
+{"type": "system", "subtype": "task_notification", "task_id": "a46e227bd26f568dd", "status": "stopped", "reason": "unfinished_at_resume", "task_type": "local_agent", "output_file": "/tmp/claude/work/65412c3b-fb27-46a4-a35e-a99b5ecb1732/tasks/a46e227bd26f568dd.output", "summary": "Background agent \"Run sleep 63 in foreground\" didn't finish before the previous session ended", "session_id": "65412c3b-fb27-46a4-a35e-a99b5ecb1732"}
+{"type": "system", "subtype": "task_notification", "task_id": "bv026m2jg", "tool_use_id": "toolu_011GeuiDj7mupcLE6oYt1YdB", "status": "stopped", "reason": "unfinished_at_resume", "output_file": "", "summary": "Background shell command didn't finish before the previous session ended", "session_id": "65412c3b-fb27-46a4-a35e-a99b5ecb1732"}
+{"type": "system", "subtype": "task_notification", "task_id": "bsnbesaj9", "tool_use_id": "toolu_01BVTSLRz2WHTG6YJJCeYqCD", "status": "stopped", "reason": "unfinished_at_resume", "output_file": "", "summary": "Background shell command didn't finish before the previous session ended", "session_id": "65412c3b-fb27-46a4-a35e-a99b5ecb1732"}
+{"type": "system", "subtype": "init", "session_id": "65412c3b-fb27-46a4-a35e-a99b5ecb1732", "model": "claude-haiku-5-5"}
+{"type": "result", "subtype": "success", "is_error": false, "num_turns": 0, "result": "", "session_id": "65412c3b-fb27-46a4-a35e-a99b5ecb1732", "origin": {"kind": "task-notification"}}
+{"type": "system", "subtype": "init", "session_id": "65412c3b-fb27-46a4-a35e-a99b5ecb1732", "model": "claude-haiku-5-5"}
+{"type": "result", "subtype": "success", "is_error": false, "num_turns": 0, "result": "", "session_id": "65412c3b-fb27-46a4-a35e-a99b5ecb1732", "origin": {"kind": "task-notification"}}
+{"type": "system", "subtype": "init", "session_id": "65412c3b-fb27-46a4-a35e-a99b5ecb1732", "model": "claude-haiku-5-5"}
+{"type": "user", "message": {"role": "user", "content": "What is 2+3? Number only, no tools."}, "session_id": "65412c3b-fb27-46a4-a35e-a99b5ecb1732", "parent_tool_use_id": null, "isReplay": true}
+{"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "5"}]}, "parent_tool_use_id": null, "session_id": "65412c3b-fb27-46a4-a35e-a99b5ecb1732"}
+{"type": "result", "subtype": "success", "is_error": false, "num_turns": 1, "result": "5", "session_id": "65412c3b-fb27-46a4-a35e-a99b5ecb1732"}

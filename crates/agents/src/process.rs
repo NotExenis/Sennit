@@ -2,8 +2,9 @@
 //! stdout line by line into events.
 use crate::backend::{Run, RunInput};
 use crate::event::AgentEvent;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::process::Stdio;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
@@ -16,8 +17,49 @@ const STDERR_KEEP: usize = 16 * 1024;
 const HOLD: Duration = Duration::from_secs(20);
 
 /// How long a finished turn waits for the CLI to start on the report of a background subagent
-/// that ended during it (the agent may also have read that report already).
+/// or command that ended during it (the agent may also have read that report already).
 const REPORT_HOLD: Duration = Duration::from_secs(3);
+
+/// How long a cancelled CLI gets to end its background commands before it is killed.
+const END_WAIT: Duration = Duration::from_secs(5);
+
+/// The running CLIs by process id, and whether each has commands in the background. Killing one
+/// that has leaves its commands running with nobody watching them, so it is asked to end.
+static RUNNING: Mutex<BTreeMap<u32, bool>> = Mutex::new(BTreeMap::new());
+
+fn running() -> MutexGuard<'static, BTreeMap<u32, bool>> {
+    RUNNING.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Notes whether CLI `pid` has commands in the background.
+fn note_commands(pid: Option<u32>, any: bool) {
+    if let Some(pid) = pid {
+        running().insert(pid, any);
+    }
+}
+
+/// Asks the CLIs to end, which makes them end their commands too. False where the system
+/// has no such request (Windows).
+fn ask_to_end(pids: &[u32]) -> bool {
+    if cfg!(not(unix)) || pids.is_empty() {
+        return false;
+    }
+    std::process::Command::new("kill")
+        .arg("-TERM")
+        .args(pids.iter().map(u32::to_string))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+/// Ends every running CLI. For when the app quits: they would otherwise work on unseen, or
+/// wait for a background command, forever if that is a server.
+pub fn end_all() {
+    let pids: Vec<u32> = std::mem::take(&mut *running()).into_keys().collect();
+    ask_to_end(&pids);
+}
 
 /// Encodes one message sent during a run as the CLI's stdin line.
 pub(crate) type Encode = fn(&str) -> String;
@@ -33,15 +75,35 @@ struct Steering {
     between_turns: bool,
     /// Subagents at work, and whether each runs in the background.
     subagents: HashMap<String, bool>,
-    /// A background subagent ended since the CLI last started a turn.
+    /// How many shell commands run in the background.
+    commands: usize,
+    /// A background subagent or command ended since the CLI last started a turn.
     unreported: bool,
-    /// The last turn is over and only subagents kept the run going.
+    /// The last turn is over and only subagents or commands kept the run going.
     waiting: bool,
     /// How long to keep `held`.
     hold: Duration,
 }
 
 impl Steering {
+    fn background_work(&self) -> bool {
+        !self.subagents.is_empty() || self.commands > 0
+    }
+
+    /// Something in the background ended. The CLI starts a turn for the last report. Should
+    /// it not, the run ends here.
+    fn hold_if_last(&mut self) {
+        if self.waiting && !self.background_work() {
+            self.held = Some(AgentEvent::Done {
+                text: String::new(),
+                is_error: false,
+                session_id: None,
+                cost_usd: None,
+            });
+            self.hold = HOLD;
+        }
+    }
+
     /// What to forward for one parsed event, and whether the run is over.
     fn on_event(&mut self, ev: AgentEvent) -> (Option<AgentEvent>, bool) {
         match ev {
@@ -64,6 +126,8 @@ impl Steering {
             AgentEvent::Started { .. } => {
                 self.held = None;
                 self.unreported = false;
+                // A message sent while the agent was free starts a turn of its own.
+                self.between_turns |= self.waiting && !self.pending.is_empty();
                 self.waiting = false;
                 (Some(ev), false)
             }
@@ -80,15 +144,16 @@ impl Steering {
                 if self.subagents.remove(id) == Some(true) {
                     self.unreported = true;
                 }
-                // The CLI starts a turn for the last report. Should it not, the run ends here.
-                if self.waiting && self.subagents.is_empty() {
-                    self.held = Some(AgentEvent::Done {
-                        text: String::new(),
-                        is_error: false,
-                        session_id: None,
-                        cost_usd: None,
-                    });
-                    self.hold = HOLD;
+                self.hold_if_last();
+                (Some(ev), false)
+            }
+            AgentEvent::BackgroundCommands(ref now) => {
+                let before = std::mem::replace(&mut self.commands, now.len());
+                if self.commands < before {
+                    self.unreported = true;
+                    self.hold_if_last();
+                } else if self.waiting && self.commands > 0 {
+                    self.held = None;
                 }
                 (Some(ev), false)
             }
@@ -97,7 +162,7 @@ impl Steering {
                 is_error: false,
                 session_id,
                 ..
-            } if !self.subagents.is_empty() => {
+            } if self.background_work() => {
                 // Whatever still runs when the turn ends is in the background now.
                 self.subagents.values_mut().for_each(|b| *b = true);
                 self.waiting = true;
@@ -180,122 +245,143 @@ fn spawn_inner(
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
     let (tx, rx) = mpsc::channel(256);
+    let pid = child.id();
+    note_commands(pid, false);
 
-    let task = tokio::spawn(async move {
-        // Drain stderr all along: a CLI that writes more than a pipe holds (~64 KB) to stderr
-        // would otherwise block, and its stdout would never end. Only the tail is kept.
-        let stderr_task = tokio::spawn(async move {
-            let mut kept: Vec<u8> = Vec::new();
-            if let Some(mut e) = stderr {
-                let mut buf = [0u8; 8192];
-                while let Ok(n) = e.read(&mut buf).await {
-                    if n == 0 {
-                        break;
-                    }
-                    kept.extend_from_slice(&buf[..n]);
-                    if kept.len() > STDERR_KEEP * 2 {
-                        kept.drain(..kept.len() - STDERR_KEEP);
+    tokio::spawn(async move {
+        let work = async {
+            // Drain stderr all along: a CLI that writes more than a pipe holds (~64 KB) to stderr
+            // would otherwise block, and its stdout would never end. Only the tail is kept.
+            let stderr_task = tokio::spawn(async move {
+                let mut kept: Vec<u8> = Vec::new();
+                if let Some(mut e) = stderr {
+                    let mut buf = [0u8; 8192];
+                    while let Ok(n) = e.read(&mut buf).await {
+                        if n == 0 {
+                            break;
+                        }
+                        kept.extend_from_slice(&buf[..n]);
+                        if kept.len() > STDERR_KEEP * 2 {
+                            kept.drain(..kept.len() - STDERR_KEEP);
+                        }
                     }
                 }
+                String::from_utf8_lossy(&kept).into_owned()
+            });
+            // Cancelling this (dropping the `Run`) must stop the stderr reader too.
+            struct AbortOnDrop(tokio::task::AbortHandle);
+            impl Drop for AbortOnDrop {
+                fn drop(&mut self) {
+                    self.0.abort();
+                }
             }
-            String::from_utf8_lossy(&kept).into_owned()
-        });
-        // Aborting this task (dropping the `Run`) must stop the stderr reader too.
-        struct AbortOnDrop(tokio::task::AbortHandle);
-        impl Drop for AbortOnDrop {
-            fn drop(&mut self) {
-                self.0.abort();
-            }
-        }
-        let _stderr_guard = AbortOnDrop(stderr_task.abort_handle());
-        // Prompt goes over stdin so long transcripts never hit argv limits.
-        let Ok(prompt) = tokio::task::spawn_blocking(prompt).await else {
-            let _ = tx
-                .send(AgentEvent::Error("could not prepare the prompt".into()))
-                .await;
-            return;
-        };
-        if let Some(s) = stdin.as_mut() {
-            if s.write_all(prompt.as_bytes()).await.is_err() || s.flush().await.is_err() {
+            let _stderr_guard = AbortOnDrop(stderr_task.abort_handle());
+            // Prompt goes over stdin so long transcripts never hit argv limits.
+            let Ok(prompt) = tokio::task::spawn_blocking(prompt).await else {
                 let _ = tx
-                    .send(AgentEvent::Error("could not send prompt".into()))
+                    .send(AgentEvent::Error("could not prepare the prompt".into()))
                     .await;
                 return;
+            };
+            if let Some(s) = stdin.as_mut() {
+                if s.write_all(prompt.as_bytes()).await.is_err() || s.flush().await.is_err() {
+                    let _ = tx
+                        .send(AgentEvent::Error("could not send prompt".into()))
+                        .await;
+                    return;
+                }
             }
-        }
-        let (mut input, encode) = match steer {
-            Some((rx, encode)) => (Some(rx), Some(encode)),
-            // Closing stdin tells the CLI the prompt is complete.
-            None => {
-                stdin = None;
-                (None, None)
+            let (mut input, encode) = match steer {
+                Some((rx, encode)) => (Some(rx), Some(encode)),
+                // Closing stdin tells the CLI the prompt is complete.
+                None => {
+                    stdin = None;
+                    (None, None)
+                }
+            };
+            let mut steering = Steering::default();
+            let mut hold_until = tokio::time::Instant::now();
+            let mut finished = false;
+            if let Some(stdout) = stdout {
+                let mut lines = BufReader::new(stdout).lines();
+                loop {
+                    let mut out = Vec::new();
+                    tokio::select! {
+                        biased;
+                        line = lines.next_line() => {
+                            let Ok(Some(line)) = line else { break };
+                            for ev in parse(&line) {
+                                if let AgentEvent::BackgroundCommands(now) = &ev {
+                                    note_commands(pid, !now.is_empty());
+                                }
+                                let (fwd, end) = steering.on_event(ev);
+                                out.extend(fwd);
+                                finished |= end;
+                            }
+                            if steering.held.is_some() && !finished {
+                                hold_until = tokio::time::Instant::now() + steering.hold;
+                            }
+                        }
+                        msg = recv_opt(&mut input), if input.is_some() && stdin.is_some() => {
+                            match (msg, stdin.as_mut(), encode) {
+                                (Some(text), Some(s), Some(encode)) => {
+                                    let line = encode(&text);
+                                    if s.write_all(line.as_bytes()).await.is_ok()
+                                        && s.flush().await.is_ok()
+                                    {
+                                        steering.pending.push_back(text);
+                                    }
+                                }
+                                _ => input = None,
+                            }
+                        }
+                        _ = tokio::time::sleep_until(hold_until), if steering.held.is_some() => {
+                            // The CLI did not start on the late message: end with the turn it gave.
+                            out.extend(steering.held.take());
+                            finished = true;
+                        }
+                    }
+                    if finished {
+                        // Ends the CLI's input; anything sent after this is never written.
+                        stdin = None;
+                        input = None;
+                    }
+                    for ev in out {
+                        if tx.send(ev).await.is_err() {
+                            return;
+                        }
+                    }
+                }
+            }
+            drop(stdin);
+            let status = child.wait().await;
+            let err = stderr_task.await.unwrap_or_default();
+            if !finished {
+                let err = err.trim();
+                let msg = if err.is_empty() {
+                    format!("{name} exited without a result ({status:?})")
+                } else {
+                    err.to_string()
+                };
+                let _ = tx.send(AgentEvent::Error(msg)).await;
             }
         };
-        let mut steering = Steering::default();
-        let mut hold_until = tokio::time::Instant::now();
-        let mut finished = false;
-        if let Some(stdout) = stdout {
-            let mut lines = BufReader::new(stdout).lines();
-            loop {
-                let mut out = Vec::new();
-                tokio::select! {
-                    biased;
-                    line = lines.next_line() => {
-                        let Ok(Some(line)) = line else { break };
-                        for ev in parse(&line) {
-                            let (fwd, end) = steering.on_event(ev);
-                            out.extend(fwd);
-                            finished |= end;
-                        }
-                        if steering.held.is_some() && !finished {
-                            hold_until = tokio::time::Instant::now() + steering.hold;
-                        }
-                    }
-                    msg = recv_opt(&mut input), if input.is_some() && stdin.is_some() => {
-                        match (msg, stdin.as_mut(), encode) {
-                            (Some(text), Some(s), Some(encode)) => {
-                                let line = encode(&text);
-                                if s.write_all(line.as_bytes()).await.is_ok()
-                                    && s.flush().await.is_ok()
-                                {
-                                    steering.pending.push_back(text);
-                                }
-                            }
-                            _ => input = None,
-                        }
-                    }
-                    _ = tokio::time::sleep_until(hold_until), if steering.held.is_some() => {
-                        // The CLI did not start on the late message: end with the turn it gave.
-                        out.extend(steering.held.take());
-                        finished = true;
-                    }
-                }
-                if finished {
-                    // Ends the CLI's input; anything sent after this is never written.
-                    stdin = None;
-                    input = None;
-                }
-                for ev in out {
-                    if tx.send(ev).await.is_err() {
-                        return;
-                    }
+        tokio::select! {
+            _ = work => {}
+            // The `Run` was dropped.
+            _ = tx.closed() => {}
+        }
+        if pid.and_then(|pid| running().remove(&pid)) == Some(true) {
+            if let Some(pid) = child.id() {
+                let asked = tokio::task::spawn_blocking(move || ask_to_end(&[pid])).await;
+                if asked.unwrap_or(false) {
+                    let _ = tokio::time::timeout(END_WAIT, child.wait()).await;
                 }
             }
         }
-        drop(stdin);
-        let status = child.wait().await;
-        let err = stderr_task.await.unwrap_or_default();
-        if !finished {
-            let err = err.trim();
-            let msg = if err.is_empty() {
-                format!("{name} exited without a result ({status:?})")
-            } else {
-                err.to_string()
-            };
-            let _ = tx.send(AgentEvent::Error(msg)).await;
-        }
+        // Dropping `child` kills the CLI if it still runs.
     });
-    Ok(Run::new(rx, task))
+    Ok(Run::new(rx))
 }
 
 #[cfg(all(test, unix))]
@@ -350,6 +436,12 @@ mod tests {
                 ok: true,
                 report: None,
             }];
+        }
+        if let Some(n) = line.strip_prefix("commands:") {
+            return vec![AgentEvent::BackgroundCommands(vec![
+                "x".into();
+                n.parse().unwrap()
+            ])];
         }
         if line == "done" {
             return vec![AgentEvent::Done {
@@ -419,6 +511,7 @@ mod tests {
                 AgentEvent::Started { .. } => "start",
                 AgentEvent::SubagentStarted { .. } => "sub",
                 AgentEvent::SubagentDone { .. } => "subdone",
+                AgentEvent::BackgroundCommands(_) => "commands",
                 AgentEvent::TurnDone { .. } => "turn",
                 AgentEvent::Done { .. } => "done",
                 _ => "other",
@@ -456,6 +549,67 @@ mod tests {
         let run = spawn_cli_steerable(cmd, "test", || line("first"), line, fake_parse).unwrap();
         let evs = all_events(run).await;
         assert_eq!(kinds(&evs), ["start", "sub", "subdone", "start", "done"]);
+    }
+
+    #[tokio::test]
+    async fn the_run_goes_on_until_background_commands_reported() {
+        let mut cmd = Command::new("sh");
+        cmd.args([
+            "-c",
+            "read a; echo start; echo commands:1; echo done; echo commands:0; echo start; \
+             echo done; read c; echo after",
+        ]);
+        let run = spawn_cli_steerable(cmd, "test", || line("first"), line, fake_parse).unwrap();
+        let evs = all_events(run).await;
+        assert_eq!(
+            kinds(&evs),
+            ["start", "commands", "turn", "commands", "start", "done"]
+        );
+    }
+
+    #[test]
+    fn a_message_sent_while_only_commands_run_is_seen_as_read() {
+        let mut s = Steering::default();
+        s.on_event(AgentEvent::BackgroundCommands(vec!["server".into()]));
+        let done = fake_parse("done").remove(0);
+        assert!(matches!(
+            s.on_event(done),
+            (Some(AgentEvent::TurnDone { .. }), false)
+        ));
+        s.pending.push_back("/skill do it".into());
+        s.on_event(fake_parse("start").remove(0));
+        // The echo of a command does not match what was sent.
+        let (fwd, end) = s.on_event(AgentEvent::InputUsed("<command-name>".into()));
+        assert_eq!(fwd, Some(AgentEvent::InputUsed("/skill do it".into())));
+        assert!(!end && s.pending.is_empty());
+    }
+
+    #[tokio::test]
+    async fn dropping_the_run_ends_its_background_commands() {
+        let dir = std::env::temp_dir().join(format!("agents-end-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ended = dir.join("ended");
+        let mut cmd = Command::new("sh");
+        // Like the CLI, this one cleans up when asked to end.
+        cmd.args([
+            "-c",
+            "trap 'echo x > \"$0\"; exit' TERM; echo commands:1; while :; do sleep 0.05; done",
+        ])
+        .arg(&ended);
+        let mut run = spawn_cli_steerable(cmd, "test", || line("a"), line, fake_parse).unwrap();
+        assert!(matches!(
+            run.recv().await,
+            Some(AgentEvent::BackgroundCommands(_))
+        ));
+        drop(run);
+        let gone = async {
+            while !ended.exists() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        };
+        let in_time = tokio::time::timeout(Duration::from_secs(4), gone).await;
+        std::fs::remove_dir_all(&dir).unwrap();
+        in_time.expect("the CLI was asked to end, not killed");
     }
 
     #[test]

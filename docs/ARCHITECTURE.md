@@ -126,7 +126,7 @@ one-turn permissions and file changes are kept per chat id (`runs`, `approvals`,
 `changes`), so events always land in their own chat, on screen or not. `current`, `messages`,
 `selected` and the composer belong to the chat on screen; the others' draft, attachments and
 account wait in `parked`. The account picked for a chat is stored in `chats.account_id`, and the
-open tabs in the session. Closing a tab does not stop its reply. If two chats changed the same
+open tabs in the session, with their drafts and queued messages (`Session::unsent`). Closing a tab does not stop its reply. If two chats changed the same
 file, reverting it takes out only that chat's parts instead of restoring the whole file.
 
 A chat belongs to the project it was started in (`chats.folder`, `NULL` without one; it then joins the
@@ -135,8 +135,12 @@ them; without a folder it shows all. A chat of another local project keeps worki
 (`other_folder_of`), also when it is opened or its queued messages are sent while another one is open.
 Chats from before the column got the folder their agent last worked in.
 
-Messages written while a reply runs: Enter queues them (`Workbench::queued`, per chat, in
-memory); a chat's next one is sent when its reply finishes normally, also in the background (not after an
+A reply that is stopped, or that the app closes on, ends in `Workbench::cut_off`: it stores the session
+and a reply (just the mark if nothing was written), so the next message resumes that session. A new
+session stopped before its first step is not kept, because the CLI cannot resume it. Errors are stored
+in the chat as notes, so one that happened in the background can still be read.
+
+Messages written while a reply runs: Enter queues them (`Workbench::queued`, per chat); a chat's next one is sent when its reply finishes normally, also in the background (not after an
 error, a stop, or while a refused command waits for an answer). Ctrl+Enter ("send now") hands
 it to the running turn: Claude runs with `--input-format=stream-json --replay-user-messages` and
 stdin left open (`process::spawn_cli_steerable`, `RunInput`), the CLI takes the message in at its
@@ -163,10 +167,23 @@ call id, while its messages keep the first one (also in a resumed session). One 
 sends a message or two after its end; those are skipped. Either one taken for a new subagent would
 leave an empty chat and a run that never ends.
 
-A background command still running when a reply ends is cut off from its session. On the next message
-the resumed CLI first reports that as a turn of its own, with an empty `result` (`origin.kind` is
-`task-notification`, `num_turns` 0), before it reads the prompt. `claude/subagents.rs` skips that result;
-taken as the end of the turn, it would stop the CLI and lose the message.
+Background shell commands (Claude) keep the run going the same way. The CLI lists the running ones in
+`background_tasks_changed`, which becomes `AgentEvent::BackgroundCommands`; a subagent's own commands
+are left out, they end with it. When one ends, the CLI starts a turn to report it. Until then the chat
+says what it waits for and takes messages, also `/skill` and the CLI's own commands. A run cannot change
+its account, model, effort or edit permission, so a message sent after changing one of those starts a new run
+(`run_outdated`), and so does allowing a refused command; both end what runs in the background.
+
+Killing the CLI would leave its commands running with nobody watching. A CLI that has some is therefore
+sent SIGTERM when its `Run` is dropped (Stop, `/clear`, deleting the chat), which makes it end them, and
+killed only after 5 s. Windows has no such request, so there the CLI is killed and a command can live on.
+Quitting asks every running CLI to end (`agents::end_all`), or it would work on unseen; what the replies
+wrote so far is stored first (`save_running`). A turn that ends without a word is stored as a note, not as
+an empty reply, so the message counts as unanswered and can be retried.
+
+If a run was still cut off (a crash), the resumed CLI first reports the lost command as a turn of its own,
+with an empty `result` (`origin.kind` is `task-notification`, `num_turns` 0), before it reads the prompt.
+`claude/subagents.rs` skips that result; taken as the end of the turn, it would lose the message.
 
 Attachments (files dragged onto the composer, or images pasted into it) are named in a closing
 note on the user message; the agent reads files itself. Pasted images are saved by

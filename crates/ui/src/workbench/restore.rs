@@ -5,7 +5,7 @@
 use super::files::load_for_tab;
 use super::{SidebarMode, Workbench};
 use crate::bridge;
-use crate::session::{project_setting, SavedTab, SavedWindow, Session, MAX_TABS, SETTING};
+use crate::session::{project_setting, SavedTab, SavedWindow, Session, Unsent, MAX_TABS, SETTING};
 use gpui_kit::component::input::Position;
 use gpui_kit::*;
 use std::path::PathBuf;
@@ -32,6 +32,25 @@ fn sidebar_name(mode: &SidebarMode) -> &'static str {
 }
 
 impl Workbench {
+    /// What was written in the open chats but not sent.
+    fn unsent(&self, cx: &App) -> Vec<Unsent> {
+        let of = |id: Option<i64>| -> Unsent {
+            let (text, files) = if id == self.current {
+                let text = self.chat_input.read(cx).value().to_string();
+                (text, self.attachments.clone())
+            } else {
+                let parked = self.parked.get(&id);
+                parked.map_or_else(Default::default, |p| (p.text.clone(), p.files.clone()))
+            };
+            let queued = self.queued.iter().filter(|q| Some(q.chat_id) == id);
+            let queued = queued.map(|q| (q.text.clone(), q.files.clone())).collect();
+            (id, text, files, queued)
+        };
+        let all = self.open_chats.iter().map(|t| of(t.id));
+        all.filter(|u| !(u.1.trim().is_empty() && u.2.is_empty() && u.3.is_empty()))
+            .collect()
+    }
+
     /// What is open right now.
     fn capture_session(&self, window: &Window, cx: &App) -> Session {
         // Remote folders reconnect through `last_remote`; their tabs are not reopened.
@@ -75,6 +94,7 @@ impl Workbench {
             sidebar: sidebar_name(&self.sidebar).into(),
             chat: self.current,
             chats: self.open_chats.iter().filter_map(|t| t.id).collect(),
+            unsent: self.unsent(cx),
             chat_open: self.chat_visible(),
             terminal_open: self.show_terminal && self.terminal.is_some(),
             window: Some(SavedWindow {
@@ -134,6 +154,15 @@ impl Workbench {
             "chats" => self.sidebar = SidebarMode::Chats,
             "git" if self.workspace.is_some() => self.show_source_control(window, cx),
             _ => {}
+        }
+        if let Some((_, text, ..)) = s.unsent.iter().find(|u| u.0.is_none()) {
+            let text = text.clone();
+            if self.current.is_none() {
+                self.chat_input
+                    .update(cx, |i, cx| i.set_value(text, window, cx));
+            } else {
+                self.parked.entry(None).or_default().text = text;
+            }
         }
         self.show_project_chats(&s, window, cx);
         if s.chat_open {

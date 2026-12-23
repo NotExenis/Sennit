@@ -7,7 +7,7 @@ use crate::widgets::banner;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::{ActiveTheme, Sizable};
 use gpui_kit::*;
-use store::{Account, Message, Role, SessionUse};
+use store::{Account, Message, SessionUse};
 
 /// How long Claude keeps a conversation cached after its last use.
 const CACHE_SECS: i64 = 60 * 60;
@@ -58,9 +58,7 @@ impl Workbench {
             return;
         }
         let note = "Started a fresh session from a summary of this chat";
-        if let Ok(m) = self.db.add_message(chat_id, Role::Note, note, None) {
-            self.show_message(m);
-        }
+        self.add_note(chat_id, note);
     }
 
     /// The idle session the next message in the chat on screen would continue.

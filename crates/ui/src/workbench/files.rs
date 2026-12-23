@@ -1437,6 +1437,7 @@ impl Workbench {
             .map(|t| file_name(&t.path))
             .collect();
         if dirty.is_empty() || self.quit_armed {
+            self.save_running(cx);
             self.drop_copies();
             self.mount = None; // unmount any sshfs mount before the window closes
             if let Some(r) = &self.remote {
