@@ -191,7 +191,7 @@ dependencies = [
 
 [[package]]
 name = "agents"
-version = "0.1.20"
+version = "0.1.21"
 dependencies = [
  "base64 0.22.1",
  "jiff 0.2.46",
@@ -1424,7 +1424,7 @@ dependencies = [
 
 [[package]]
 name = "desktop"
-version = "0.1.20"
+version = "0.1.21"
 dependencies = [
  "ashpd 0.14.3",
  "async-io",
@@ -1810,7 +1810,7 @@ dependencies = [
 
 [[package]]
 name = "extensions"
-version = "0.1.20"
+version = "0.1.21"
 dependencies = [
  "serde",
  "serde_json",
@@ -4313,7 +4313,7 @@ checksum = "4050469837a6ff301cd14c1f8f24f88549e6d548f24f64e2148eb0f72cebc51f"
 
 [[package]]
 name = "lsp"
-version = "0.1.20"
+version = "0.1.21"
 dependencies = [
  "agents",
  "lsp-types",
@@ -6250,7 +6250,7 @@ checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
 
 [[package]]
 name = "remote"
-version = "0.1.20"
+version = "0.1.21"
 dependencies = [
  "base64 0.22.1",
  "thiserror 2.0.21",
@@ -6936,7 +6936,7 @@ checksum = "54b968a05db2b6e4775083dace666558c5ebb5fce602385006c48dfe8d68454e"
 
 [[package]]
 name = "skills"
-version = "0.1.20"
+version = "0.1.21"
 dependencies = [
  "thiserror 2.0.21",
 ]
@@ -7082,7 +7082,7 @@ checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
 
 [[package]]
 name = "store"
-version = "0.1.20"
+version = "0.1.21"
 dependencies = [
  "rusqlite",
  "thiserror 2.0.21",
@@ -7367,7 +7367,7 @@ dependencies = [
 
 [[package]]
 name = "terminal"
-version = "0.1.20"
+version = "0.1.21"
 dependencies = [
  "portable-pty",
  "vt100",
@@ -7988,7 +7988,7 @@ dependencies = [
 
 [[package]]
 name = "ui"
-version = "0.1.20"
+version = "0.1.21"
 dependencies = [
  "agents",
  "anyhow",
@@ -8191,7 +8191,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "voice"
-version = "0.1.20"
+version = "0.1.21"
 dependencies = [
  "cc",
  "cpal",
