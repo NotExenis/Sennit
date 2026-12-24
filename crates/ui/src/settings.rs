@@ -295,7 +295,7 @@ pub const DEFS: &[Def] = &[
             options: &[("haiku", "Haiku"), ("sonnet", "Sonnet"), ("opus", "Opus"), ("chat", "Same as in the chat")],
         },
     },
-    b("assistant_listen", "Chat and agent", "Assistant keeps the conversation going", "After you talked to the assistant on screen, it listens again when it has answered. Nothing said for a while ends it.", true),
+    b("assistant_listen", "Chat and agent", "Assistant keeps the conversation going", "After you talked to the assistant on screen, it listens again by itself when it has answered. Nothing said for a while ends it. Off: it only listens when you hold the shortcut or press the microphone.", false),
     b("agent_allow_all", "Chat and agent", "Run commands without asking", "Claude runs any command, and uses the web, without asking. Deleting files and folders is still always asked about, every time. Off: each new kind of command is asked about.", true),
     b("agent_ask_first_command", "Chat and agent", "Ask before an account's first command", "The first time each account wants to run a command on this PC, ask once. After you allow it, that account runs commands without asking (deleting is still asked).", false),
     b("cursor_shell", "Chat and agent", "Cursor may run shell commands", "Passes --force to Cursor, which then runs any command it chooses without asking. Off by default.", false),

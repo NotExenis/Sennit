@@ -43,7 +43,7 @@ pub(crate) struct Assistant {
     pub said: String,
     pub reply: String,
     pub problem: String,
-    /// A spoken conversation is going: listen again after each reply.
+    /// A spoken conversation is going: with `assistant_listen` on, listen again after each reply.
     talking: bool,
     /// A message was sent and its reply is not there yet.
     waiting: bool,

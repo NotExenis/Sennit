@@ -240,7 +240,7 @@ can move one; the bubble measures itself and resizes its window, so nothing next
   normal window. X11 gives a `PopUp` no keyboard, so the text box is hidden.
 - Listening ends by itself: `voice::Hearing` follows the loudness against that of the room; 0.9 s of quiet
   after speech sends it, 12 s without speech closes the microphone and ends the conversation. After a reply
-  it listens again (`assistant_listen`), never while it works or speaks: it would hear itself.
+  it listens again only with `assistant_listen` on (off by default), never while it works or speaks: it would hear itself.
 - Quick way of working (`agents::pilot`, setting `assistant_quick`): one CLI is kept running (5 minutes after
   the last request) with its own short system prompt and no tools. It writes one command per line
   (`pilot/lines.rs`), and each is done the moment the line is complete, through the app's own

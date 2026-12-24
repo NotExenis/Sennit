@@ -76,9 +76,9 @@ history** across all of them, switching explicitly whenever you like.
 - **An assistant on your screen**: press the robot in the left bar and a round button floats above all
   your programs. Press it and talk, or hold Ctrl+Alt+Space in any program while you talk. It does each step as
   soon as it thinks of it, shows with a pointer of its own where it works, and answers in a bubble. Ask it to show
-  you how, and it points without clicking. It asks before it presses something that sends, deletes or pays. Then it listens again until you are
-  silent. Stop, Escape in the bubble, or the same shortcut ends it at once; on macOS, Windows and X11
-  moving your mouse does too. You can also type. It asks for permission each time you start Sennit.
+  you how, and it points without clicking. It asks before it presses something that sends, deletes or
+  pays. It only listens when you ask it to. Stop, Escape in the bubble, or the same shortcut ends it at
+  once; on macOS, Windows and X11 moving your mouse does too. You can also type. It asks for permission each time you start Sennit.
   `sennit --talk` does the same as the shortcut. On Linux it presses buttons by name in
   programs that support that, which leaves your mouse free; elsewhere it goes by pictures and uses your mouse. On GNOME (Wayland) it is an ordinary window, as GNOME lets no
   program float above others.
