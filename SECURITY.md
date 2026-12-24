@@ -19,6 +19,10 @@ acknowledgement within a few days. Until a fix is released please keep details p
   do so is in scope.
 - **SSH**: the app drives the system `ssh`; it must not read keys or passwords. Quoting or
   command-injection problems in the remote file operations are in scope.
+- **Computer use** is off until the user allows it for one chat, and is never remembered over a restart.
+  Anything that turns it on without the user, keeps it running after Stop, or goes around the system's
+  permission dialogs is in scope. That a page on screen can try to mislead the model is a known risk
+  of any such tool: the app warns about it and does not claim to prevent it.
 - **Git import** (skills, extensions) clones with hooks and unusual transports disabled.
 
 ## Releases and updates

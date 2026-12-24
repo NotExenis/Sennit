@@ -23,6 +23,8 @@ Working notes on where the project is going. Not a promise.
 
 ## Product
 
+- Computer use: run it on macOS and Windows; a stop shortcut that works from any window; voice (a mic
+  button with local speech recognition, spoken replies).
 - Language servers: code actions (quick fixes), signature help, document symbols / outline,
   workspace symbol search; lighter markdown rendering for very long chats; terminal splits beyond
   two side by side; the same file in both halves of a split editor.

@@ -73,6 +73,9 @@ history** across all of them, switching explicitly whenever you like.
   A command allow-list controls what
   the agent may run. MCP servers (command or HTTP) added in Settings are offered to Claude on
   every account.
+- **Claude can use your computer** (off by default): press the monitor button in a chat, and Claude
+  can look at your screens, click and type in any program, for that chat only. A bar shows that it is on, with
+  a Stop button. Linux (Wayland and X11), macOS and Windows; only tested on Linux with KDE so far.
 - **Attempts: one task, several accounts**: give the same task to, say, Claude and OpenAI at
   once. Each works in its own copy of your folder (a git worktree, made from the folder as it is,
   unsaved changes included), so they can't get in each other's way or touch your files. When an

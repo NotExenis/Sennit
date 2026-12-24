@@ -37,6 +37,16 @@ use gpui_kit::*;
 use workbench::Workbench;
 
 fn main() {
+    // Started by the Claude CLI to use the screen, mouse and keyboard, not as the editor.
+    let mut own = std::env::args_os().skip(1);
+    if own
+        .next()
+        .is_some_and(|a| a == workbench::computer::SERVER_ARG)
+    {
+        let dir = own.next().map(std::path::PathBuf::from);
+        desktop::run_server(&dir.unwrap_or_else(|| workbench::data_root().join("computer")));
+        return;
+    }
     // These change the environment, so they come before anything that starts a thread.
     let terminal = terminal_command::started_in_terminal();
     let empty = terminal_command::started_empty();

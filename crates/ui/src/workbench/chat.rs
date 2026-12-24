@@ -38,6 +38,7 @@ impl Workbench {
         self.grants.remove(&id);
         self.idle_choices.remove(&id);
         self.chat_options.remove(&Some(id));
+        self.computer.forget(id);
         self.changes.remove(&id);
         self.unread.remove(&id);
         let _ = self.db.delete_chat(id);
@@ -318,6 +319,7 @@ impl Workbench {
             account: account.id,
             choice: self.choice_for(Some(chat_id), account.provider),
             allow_edits: self.allow_edits,
+            computer: self.computer_on(chat_id, account.provider),
         }
     }
 
@@ -458,6 +460,7 @@ impl Workbench {
             ) {
                 Ok(chat) => {
                     self.keep_new_chat_options(chat.id);
+                    self.computer.keep_new_chat(chat.id);
                     self.current = Some(chat.id);
                     if let Some(t) = self.open_chats.iter_mut().find(|t| t.id.is_none()) {
                         t.id = Some(chat.id);
@@ -633,6 +636,11 @@ impl Workbench {
         }
         allowed_tools.extend(grants.rules);
         allowed_tools.extend(self.mcp.trusted_rules());
+        let computer = self
+            .computer_on(chat_id, provider)
+            .then(super::computer::server)
+            .flatten();
+        allowed_tools.extend(computer.iter().map(|s| s.allow_rule()));
         let choice = self.choice_for(Some(chat_id), provider);
         let req = RunRequest {
             config_dir: PathBuf::from(&account.dir),
@@ -647,6 +655,7 @@ impl Workbench {
             mcp_config: (provider == Provider::Claude)
                 .then(|| self.mcp.claude_config())
                 .flatten(),
+            mcp_own: computer.into_iter().collect(),
             model: choice.model,
             effort: choice.effort,
             extra_args: self.chat_args(chat_id, provider),

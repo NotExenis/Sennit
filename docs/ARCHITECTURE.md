@@ -27,10 +27,11 @@
 | `terminal` | PTY + `vt100` emulation, snapshots, history search, mouse modes | portable-pty |
 | `remote` | SSH hosts, remote file operations, search, connection checks, sshfs mounts | system `ssh` |
 | `extensions` | manifest, install-time checks, SHA-256 integrity, `wasmi` sandbox runtime | wasmi |
+| `desktop` | screen control: an MCP server over stdio with screenshot, mouse and keyboard tools | ashpd, enigo, xcap |
 | `lsp` | language server client: finds installed servers, JSON-RPC over stdio, document sync, typed requests | tokio, lsp-types |
 | `ui` | the gpui application; `workbench/` holds the views and state | all of the above |
 
-`agents`, `store`, `skills`, `terminal`, `remote`, `extensions` and `lsp` never depend on gpui.
+`agents`, `store`, `skills`, `terminal`, `remote`, `extensions`, `desktop` and `lsp` never depend on gpui.
 
 ## Editor features
 
@@ -203,6 +204,22 @@ ask-after-the-turn flow as commands unless the server is marked "No asking" (`mc
 other programs' configs (Claude Desktop, `~/.claude.json`, Cursor, VS Code, Windsurf, Gemini CLI,
 and the open project's `.mcp.json` / `.cursor/mcp.json` / `.vscode/mcp.json`), never writes to
 them, and adds nothing until the user clicks Add on a listed server.
+
+Computer use (`desktop` crate, `workbench/computer.rs`): the monitor button in the composer lets Claude
+see the screens and use the mouse and keyboard in that chat, after a question. The choice is kept in
+memory only, for one chat at a time, and is part of `RunSetup`, so a change needs a new run. Claude gets
+an extra `--mcp-config` (`RunRequest.mcp_own`) that starts this same program with `--computer-server <dir>`
+(from a Flatpak: `flatpak run --command=sennit`), and an allow rule for its tools: a headless CLI cannot
+ask per click. The server exits when its input closes, also in the middle of typing. The agent's
+coordinates are pixels of the last screenshot (longest side at most 1568); the backends get fractions of a
+screen, so display scaling stays in one place.
+
+- Wayland (`linux/portal.rs`): one RemoteDesktop + ScreenCast session gives input and the screens'
+  places; the video itself is never read. Pictures come from the Screenshot portal (the whole desktop, cut
+  to the screen; the file it leaves in Pictures is deleted at once). The system asks twice on first
+  use: remote control (remembered with a token in `<data>/computer/`) and screenshots (remembered by the system).
+- X11 (`linux/x11.rs`), macOS and Windows (`native.rs`): `enigo` for input, the X server or `xcap` for
+  pictures. macOS needs Accessibility and Screen Recording for Sennit.
 
 ## Remote (SSH)
 

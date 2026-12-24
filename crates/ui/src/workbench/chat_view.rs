@@ -368,6 +368,7 @@ impl Workbench {
                             cx.listener(|this, _, window, cx| this.new_attempt_form(window, cx)),
                         ),
                     )
+                    .children(self.computer_button(cx))
                     .child(div().flex_1().min_w_0().child(picker))
                     .child(div().flex_none().child(action)),
             );
@@ -396,6 +397,9 @@ impl Workbench {
         }
         if let Some(p) = self.other_project_bar(cx) {
             foot = foot.child(p);
+        }
+        if let Some(c) = self.computer_bar(cx) {
+            foot = foot.child(c);
         }
         if let Some(o) = self.options_bar(cx) {
             foot = foot.child(o);

@@ -361,6 +361,10 @@ impl AgentBackend for ClaudeBackend {
             arg.push(path);
             cmd.arg(arg);
         }
+        if !req.mcp_own.is_empty() {
+            let own = crate::mcp::claude_config(&req.mcp_own);
+            cmd.arg(format!("--mcp-config={own}"));
+        }
         let allowed: Vec<&String> = req
             .allowed_tools
             .iter()
@@ -581,6 +585,9 @@ fn tool_summary(name: &str, input: &Value) -> String {
         "Agent" | "Task" => field("description"),
         _ => None,
     };
+    if let Some(action) = name.strip_prefix("mcp__sennit-computer__") {
+        return computer_summary(action, input);
+    }
     match detail {
         Some(d) => {
             let d: String = d.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -588,6 +595,24 @@ fn tool_summary(name: &str, input: &Value) -> String {
             format!("{name} {short}")
         }
         None => name.to_string(),
+    }
+}
+
+/// The app's own computer tools, in words.
+fn computer_summary(action: &str, input: &Value) -> String {
+    let at = match (input["x"].as_f64(), input["y"].as_f64()) {
+        (Some(x), Some(y)) => format!(" at {x:.0}, {y:.0}"),
+        _ => String::new(),
+    };
+    let text = |k: &str| {
+        let t = input[k].as_str().unwrap_or_default();
+        t.chars().take(80).collect::<String>().replace('\n', " ")
+    };
+    match action {
+        "screenshot" => "Computer: look at the screen".into(),
+        "type_text" => format!("Computer: type \u{201c}{}\u{201d}", text("text")),
+        "press_key" => format!("Computer: press {}", text("keys")),
+        other => format!("Computer: {}{at}", other.replace('_', " ")),
     }
 }
 
@@ -655,6 +680,21 @@ mod tests {
     use crate::event::{AgentEvent, RunRequest};
 
     #[test]
+    fn computer_tools_are_described_in_words() {
+        let of = |tool: &str, input| {
+            super::tool_summary(&format!("mcp__sennit-computer__{tool}"), &input)
+        };
+        let at = serde_json::json!({"x": 10, "y": 20.4});
+        assert_eq!(of("click", at), "Computer: click at 10, 20");
+        let text = serde_json::json!({"text": "a\nb"});
+        assert_eq!(of("type_text", text), "Computer: type \u{201c}a b\u{201d}");
+        assert_eq!(
+            of("screenshot", serde_json::Value::Null),
+            "Computer: look at the screen"
+        );
+    }
+
+    #[test]
     fn model_and_effort_flags() {
         let req = |model: Option<&str>, effort: Option<&str>| RunRequest {
             config_dir: "/acc".into(),
@@ -669,6 +709,7 @@ mod tests {
             allow_shell: false,
             instructions: String::new(),
             mcp_config: None,
+            mcp_own: Vec::new(),
             extra_args: Vec::new(),
             images: Vec::new(),
         };

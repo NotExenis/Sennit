@@ -16,6 +16,7 @@ mod chat_extras;
 mod chat_log;
 mod chat_tabs;
 mod chat_view;
+pub(crate) mod computer;
 mod context_menu;
 mod docking;
 mod edit_ops;
@@ -298,6 +299,8 @@ pub struct RunSetup {
     pub account: i64,
     pub choice: models::Choice,
     pub allow_edits: bool,
+    /// It may use the mouse and keyboard.
+    pub computer: bool,
 }
 
 /// A chat's turn while it streams. Dropping it cancels the CLI process.
@@ -386,6 +389,8 @@ pub struct Workbench {
     pub(crate) idle_choices: HashMap<i64, idle::Choice>,
     /// Options chats were started with from a terminal.
     pub(crate) chat_options: launch_chat::PerChat,
+    /// Which chat may use the mouse and keyboard.
+    pub(crate) computer: computer::Computer,
     /// Tasks given to several accounts at once (the Attempts page).
     pub(crate) attempts: attempts_view::Attempts,
     /// Title for the new chat, when one was given on the command line.
@@ -962,6 +967,7 @@ impl Workbench {
             grants: HashMap::new(),
             idle_choices: HashMap::new(),
             chat_options,
+            computer: Default::default(),
             attempts,
             new_chat_name: None,
             notice: String::new(),
