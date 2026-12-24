@@ -250,6 +250,12 @@ mod tests {
         }
     }
 
+    /// The app is gone. Its lock is let go by hand: programs that other tests start at this
+    /// moment hold a copy of it for an instant, which closing the file does not end.
+    fn gone(store: Store) {
+        store._lock.unlock().unwrap();
+    }
+
     fn keys(b: &[&Backup]) -> HashSet<String> {
         b.iter().map(|b| b.key()).collect()
     }
@@ -273,14 +279,14 @@ mod tests {
         // While it runs, another app leaves its copies alone.
         let (b, found) = Store::open(&root).unwrap();
         assert!(found.is_empty());
-        drop(b);
-        drop(a);
+        gone(b);
+        gone(a);
         let (c, mut found) = Store::open(&root).unwrap();
         found.sort_by_key(|b| b.host.clone());
         assert_eq!(found, [one, two]);
         // They now belong to the new app, and a second crash does not lose them either.
         assert_eq!(std::fs::read_dir(&root).unwrap().count(), 1);
-        drop(c);
+        gone(c);
         assert_eq!(Store::open(&root).unwrap().1.len(), 2);
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -301,7 +307,7 @@ mod tests {
             keys(&[&one])
         );
         a.close(&keys(&[&one]));
-        drop(a);
+        gone(a);
         assert_eq!(Store::open(&root).unwrap().1, [kept]);
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -314,7 +320,8 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(30));
         let (mut b, _) = Store::open(&root).unwrap();
         b.sync(&[backup("/f", "new")], &HashSet::new());
-        drop((a, b));
+        gone(a);
+        gone(b);
         let (_c, found) = Store::open(&root).unwrap();
         assert_eq!(found, [backup("/f", "new")]);
         let _ = std::fs::remove_dir_all(&root);
