@@ -2,6 +2,7 @@
 //! requests for the features the editor uses.
 use crate::servers::ServerSpec;
 use crate::transport::{read_message, write_message};
+use crate::twins;
 use crate::uri::{path_to_uri_string, uri_to_path};
 use lsp_types::{
     CompletionResponse, Diagnostic, GotoDefinitionResponse, Hover, Location, LocationLink,
@@ -383,7 +384,7 @@ impl Server {
         let mut params = Self::at(path, pos);
         params["context"] = json!({ "includeDeclaration": true });
         let r: Option<Vec<Location>> = self.request("textDocument/references", params).await?;
-        Ok(r.unwrap_or_default())
+        Ok(twins::places(r.unwrap_or_default()))
     }
 
     pub async fn rename(
@@ -394,7 +395,8 @@ impl Server {
     ) -> Result<Option<WorkspaceEdit>, Error> {
         let mut params = Self::at(path, pos);
         params["newName"] = json!(new_name);
-        self.request("textDocument/rename", params).await
+        let r: Option<WorkspaceEdit> = self.request("textDocument/rename", params).await?;
+        Ok(r.map(twins::edit))
     }
 
     /// Asks the server to stop, then lets the process go (it is killed when dropped).

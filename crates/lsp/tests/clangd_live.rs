@@ -1,6 +1,7 @@
 //! End-to-end check against a real server (clangd). Skipped when clangd is not installed.
 #![cfg_attr(not(unix), allow(unused_imports))]
 use lsp::lsp_types::Position;
+use lsp::uri::uri_to_path;
 use lsp::{servers, Server, ServerEvent};
 use std::time::Duration;
 
@@ -9,12 +10,30 @@ use std::time::Duration;
 #[cfg(unix)]
 #[tokio::test]
 async fn clangd_diagnoses_hovers_finds_and_renames() {
+    let dir = std::env::temp_dir().join(format!("lsp-live-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    check_clangd(&dir.canonicalize().unwrap()).await;
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// The server then knows the files by two names.
+#[cfg(unix)]
+#[tokio::test]
+async fn clangd_works_in_a_folder_opened_through_a_link() {
+    let dir = std::env::temp_dir().join(format!("lsp-live-link-{}", std::process::id()));
+    let (real, link) = (dir.join("real"), dir.join("link"));
+    std::fs::create_dir_all(&real).unwrap();
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    check_clangd(&link).await;
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[cfg(unix)]
+async fn check_clangd(dir: &std::path::Path) {
     let Some(spec) = servers::find("c") else {
         eprintln!("clangd not installed; skipped");
         return;
     };
-    let dir = std::env::temp_dir().join(format!("lsp-live-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("main.c");
     // The mistake is in a statement of its own: older clangd versions (Apple's) drop the whole
     // statement around an unknown name in C, and then know nothing about the call either.
@@ -22,7 +41,7 @@ async fn clangd_diagnoses_hovers_finds_and_renames() {
                 int main(void) { int n = add(1, 2); return n + nope; }\n";
     std::fs::write(&file, text).unwrap();
 
-    let (server, mut events) = Server::start(&spec, &dir).await.expect("start");
+    let (server, mut events) = Server::start(&spec, dir).await.expect("start");
     server.open(&file, "c", text);
 
     // Diagnostics for the undeclared identifier.
@@ -50,7 +69,10 @@ async fn clangd_diagnoses_hovers_finds_and_renames() {
     let defs = server.definition(&file, call).await.unwrap();
     assert_eq!(defs[0].target_selection_range.start.line, 0);
     let refs = server.references(&file, call).await.unwrap();
-    assert_eq!(refs.len(), 2);
+    assert_eq!(refs.len(), 2, "{refs:?}");
+    for r in &refs {
+        assert_eq!(uri_to_path(&r.uri.to_string()).as_ref(), Some(&file));
+    }
     let edit = server
         .rename(&file, call, "sum")
         .await
@@ -69,7 +91,6 @@ async fn clangd_diagnoses_hovers_finds_and_renames() {
     // A change is picked up.
     server.change(&file, "int main(void) { return 0; }\n");
     server.shutdown().await;
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 #[cfg(unix)]
