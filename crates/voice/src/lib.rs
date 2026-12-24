@@ -1,11 +1,13 @@
 //! Talking to the agent: records the microphone, turns speech into text on this computer, and
 //! reads text aloud with the system's voice. Recordings stay in memory and are never saved or sent.
 //! The speech model is downloaded once, only when the user agrees to it (`model::download`).
+mod ear;
 pub mod model;
 mod record;
 mod speak;
 mod text;
 
+pub use ear::Hearing;
 pub use record::Recorder;
 pub use speak::Speech;
 

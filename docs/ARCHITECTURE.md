@@ -229,6 +229,26 @@ aloud: the text after the last tool call, without code and tables, by `espeak-ng
 `Voice.turn` goes up with every start and cancel, so late results are dropped. The model is downloaded to
 `<data>/voice/` after a question and only kept if its SHA-256 is right. On x86 it needs AVX2.
 
+Assistant on screen (`workbench/assistant.rs`, `assistant_view.rs`): a window of its own above all others,
+which shows a round button or a bubble. All state and work are in the `Workbench`; the window only draws it
+and passes clicks on. Its conversation is an ordinary chat, sent with `dispatch` in the background, plus
+`assistant::NOTE` in the instructions. Folding and unfolding opens a new window, because not every system
+can move one; the bubble measures itself and resizes its window, so nothing next to it is blocked.
+
+- Window kinds: a layer surface on Wayland (the desktop knows its size without the 20 px shadow
+  gpui-component adds, hence the odd margins), `PopUp` elsewhere. GNOME has no layer surfaces: there it is a
+  normal window. X11 gives a `PopUp` no keyboard, so the text box is hidden.
+- Listening ends by itself: `voice::Hearing` follows the loudness against that of the room; 1.1 s of quiet
+  after speech sends it, 12 s without speech closes the microphone and ends the conversation. After a reply
+  it listens again (`assistant_listen`), never while it works or speaks: it would hear itself.
+- Shortcut (`desktop::hotkey`): the GlobalShortcuts portal on Wayland, which needs an installed desktop entry
+  and lets the user pick the keys; `global-hotkey` elsewhere. `sennit --talk` hands the same request to the
+  running app through `launch.rs`.
+- Permission to use the computer is asked in the bubble, kept in memory until it is closed, and moves along
+  to its next conversation. Only the first running app restores the assistant.
+- Where the pointer can be read (not on Wayland), the server refuses the next action once the user moved the
+  mouse, and tells Claude to stop.
+
 ## Remote (SSH)
 
 All remote operations are one POSIX `sh` script piped to `ssh <host> sh -s`, so the remote

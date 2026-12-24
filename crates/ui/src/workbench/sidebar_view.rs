@@ -109,6 +109,14 @@ impl Workbench {
                     }
                 }),
             ))
+            .child(rail_button(
+                "rail-assistant",
+                IconName::Bot,
+                "Assistant on your screen: talk to it, it does the work",
+                self.assistant.shown(),
+                &theme,
+                cx.listener(|this, _, window, cx| this.toggle_assistant(window, cx)),
+            ))
             .child(div().flex_1())
             .child(rail_button(
                 "rail-hosts",

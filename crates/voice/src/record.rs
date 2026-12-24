@@ -1,4 +1,5 @@
 //! The microphone, as mono samples at `RATE`.
+use crate::ear::{Ear, Hearing, Listener};
 use crate::RATE;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
@@ -10,6 +11,7 @@ const MAX_SECONDS: usize = 300;
 /// A running recording. Dropping it stops the microphone and throws the sound away.
 pub struct Recorder {
     stop: Arc<AtomicBool>,
+    ear: Arc<Ear>,
     thread: Option<JoinHandle<Result<Vec<f32>, String>>>,
 }
 
@@ -18,11 +20,13 @@ impl Recorder {
     pub fn start() -> Result<Self, String> {
         let stop = Arc::new(AtomicBool::new(false));
         let (ready, opened) = mpsc::channel();
-        let flag = stop.clone();
-        let thread = std::thread::spawn(move || source::record(&flag, ready));
+        let ear = Arc::new(Ear::default());
+        let (flag, hears) = (stop.clone(), ear.clone());
+        let thread = std::thread::spawn(move || source::record(&flag, &hears, ready));
         match opened.recv() {
             Ok(()) => Ok(Self {
                 stop,
+                ear,
                 thread: Some(thread),
             }),
             // The thread ended before the microphone was open.
@@ -31,6 +35,11 @@ impl Recorder {
                 _ => Err("the microphone did not start".into()),
             },
         }
+    }
+
+    /// What it hears now: for showing that it listens, and to notice the end of a sentence.
+    pub fn hearing(&self) -> Hearing {
+        self.ear.hearing()
     }
 
     /// Stops the microphone and gives what it heard. Waits a moment for the last sound.
@@ -98,15 +107,21 @@ mod source {
         Err("no recorder found: install pw-record (PipeWire), parecord or arecord".into())
     }
 
-    pub fn record(stop: &Arc<AtomicBool>, ready: mpsc::Sender<()>) -> Result<Vec<f32>, String> {
+    pub fn record(
+        stop: &Arc<AtomicBool>,
+        ear: &Arc<Ear>,
+        ready: mpsc::Sender<()>,
+    ) -> Result<Vec<f32>, String> {
         let mut child = spawn()?;
         let Some(mut out) = child.stdout.take() else {
             return Err("the recorder gives no sound".into());
         };
         // The read below blocks while no sound comes in, so another thread ends the recorder.
-        let flag = stop.clone();
+        let (flag, ear) = (stop.clone(), ear.clone());
         let reader = std::thread::spawn(move || {
-            let mut bytes = Vec::new();
+            let mut listener = Listener::new(ear, RATE);
+            let mut bytes: Vec<u8> = Vec::new();
+            let mut followed = 0;
             let mut part = [0; 3200];
             let mut ready = Some(ready);
             while let Ok(n @ 1..) = out.read(&mut part) {
@@ -115,6 +130,10 @@ mod source {
                 }
                 if bytes.len() < MAX_SECONDS * RATE as usize * 2 {
                     bytes.extend_from_slice(&part[..n]);
+                    // A read may end in the middle of a sample.
+                    let (whole, _) = bytes[followed..].as_chunks::<2>();
+                    whole.iter().for_each(|b| listener.hear(sample(*b)));
+                    followed += whole.len() * 2;
                 }
             }
             // It ended by itself: no microphone, or it was unplugged.
@@ -130,10 +149,11 @@ mod source {
             return Err("no microphone could be opened".into());
         }
         let (samples, _) = bytes.as_chunks::<2>();
-        Ok(samples
-            .iter()
-            .map(|b| f32::from(i16::from_le_bytes(*b)) / 32768.0)
-            .collect())
+        Ok(samples.iter().map(|b| sample(*b)).collect())
+    }
+
+    fn sample(bytes: [u8; 2]) -> f32 {
+        f32::from(i16::from_le_bytes(bytes)) / 32768.0
     }
 }
 
@@ -146,7 +166,11 @@ mod source {
 
     type Heard = Arc<Mutex<Vec<f32>>>;
 
-    pub fn record(stop: &Arc<AtomicBool>, ready: mpsc::Sender<()>) -> Result<Vec<f32>, String> {
+    pub fn record(
+        stop: &Arc<AtomicBool>,
+        ear: &Arc<Ear>,
+        ready: mpsc::Sender<()>,
+    ) -> Result<Vec<f32>, String> {
         let failed = |e: cpal::Error| format!("the microphone could not be opened: {e}");
         let device = cpal::default_host()
             .default_input_device()
@@ -156,10 +180,10 @@ mod source {
         let heard: Heard = Arc::default();
         let limit = MAX_SECONDS * rate as usize;
         let stream = match config.sample_format() {
-            SampleFormat::F32 => open::<f32>(&device, config.into(), channels, limit, &heard),
-            SampleFormat::I16 => open::<i16>(&device, config.into(), channels, limit, &heard),
-            SampleFormat::I32 => open::<i32>(&device, config.into(), channels, limit, &heard),
-            SampleFormat::U8 => open::<u8>(&device, config.into(), channels, limit, &heard),
+            SampleFormat::F32 => open::<f32>(&device, config.into(), channels, limit, &heard, ear),
+            SampleFormat::I16 => open::<i16>(&device, config.into(), channels, limit, &heard, ear),
+            SampleFormat::I32 => open::<i32>(&device, config.into(), channels, limit, &heard, ear),
+            SampleFormat::U8 => open::<u8>(&device, config.into(), channels, limit, &heard, ear),
             other => {
                 return Err(format!(
                     "the microphone's format ({other}) is not supported"
@@ -183,13 +207,15 @@ mod source {
         channels: u16,
         limit: usize,
         heard: &Heard,
+        ear: &Arc<Ear>,
     ) -> Result<cpal::Stream, cpal::Error>
     where
         T: SizedSample,
         f32: FromSample<T>,
     {
-        let heard = heard.clone();
+        let (heard, ear) = (heard.clone(), ear.clone());
         let channels = usize::from(channels.max(1));
+        let mut listener = Listener::new(ear, config.sample_rate);
         device.build_input_stream(
             config,
             move |data: &[T], _: &_| {
@@ -197,7 +223,9 @@ mod source {
                 if heard.len() < limit {
                     heard.extend(data.chunks(channels).map(|frame| {
                         let sum: f32 = frame.iter().map(|s| f32::from_sample(*s)).sum();
-                        sum / channels as f32
+                        let sample = sum / channels as f32;
+                        listener.hear(sample);
+                        sample
                     }));
                 }
             },

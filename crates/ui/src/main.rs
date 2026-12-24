@@ -34,6 +34,8 @@ mod workbench;
 mod workspace;
 
 use gpui_kit::*;
+use std::cell::Cell;
+use std::rc::Rc;
 use workbench::Workbench;
 
 fn main() {
@@ -109,12 +111,16 @@ fn main() {
             window_decorations: Some(WindowDecorations::Client),
             ..gpui_kit::component::TitleBar::window_options()
         };
+        let main_window = Rc::new(Cell::new(None));
+        let closing = main_window.clone();
         gpui_kit::open_window(options, cx, move |window, cx| {
+            main_window.set(Some(window.window_handle().window_id()));
             cx.new(|cx| Workbench::new(folder, started_with_files, empty, window, cx))
         })
         .detach_and_log_err(cx);
-        cx.on_window_closed(|cx, _id| {
-            if cx.windows().is_empty() {
+        cx.on_window_closed(move |cx, id| {
+            // The assistant's own window does not keep the app going.
+            if closing.get() == Some(id) || cx.windows().is_empty() {
                 cx.quit();
             }
         })

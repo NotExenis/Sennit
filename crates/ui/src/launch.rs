@@ -44,6 +44,8 @@ pub struct Launch {
     pub folder: Option<PathBuf>,
     pub files: Vec<OpenFile>,
     pub chat: Option<ChatStart>,
+    /// Talk to the assistant on screen, as its button does.
+    pub talk: bool,
 }
 
 /// What a command line asks for.
@@ -62,6 +64,7 @@ Usage: sennit [options] [file[:line] | folder]... [prompt]
   sennit                          open the current folder
   sennit src/main.rs:12           open a file at a line
   sennit \"fix the failing test\"   open the current folder and send a message
+  sennit --talk                   talk to the assistant on screen, or stop it
 
 Chat
   -c, --continue                  go on with the last chat in this folder
@@ -90,7 +93,7 @@ Claude's options (they stay with the chat)
 
 impl Launch {
     pub fn is_empty(&self) -> bool {
-        self.folder.is_none() && self.files.is_empty() && self.chat.is_none()
+        self.folder.is_none() && self.files.is_empty() && self.chat.is_none() && !self.talk
     }
 
     /// Reads paths (relative ones from `cwd`), `file://` addresses, and `path:line` or
@@ -113,7 +116,7 @@ impl Launch {
     /// starts, so the last folder is opened as usual.
     pub fn in_folder(mut self, cwd: &Path, terminal: bool, home: Option<&Path>) -> Self {
         let a_project = cwd.parent().is_some() && home != Some(cwd);
-        let bare = self.files.is_empty() && terminal && a_project;
+        let bare = self.files.is_empty() && !self.talk && terminal && a_project;
         if self.folder.is_none() && (self.chat.is_some() || bare) {
             self.folder = Some(cwd.to_path_buf());
         }
@@ -126,7 +129,7 @@ impl Launch {
             .iter()
             .map(|f| json!({"path": f.path.to_string_lossy(), "line": f.line}))
             .collect();
-        json!({ "files": files }).to_string()
+        json!({ "files": files, "talk": self.talk }).to_string()
     }
 
     fn from_json(text: &str) -> Option<Self> {
@@ -145,6 +148,7 @@ impl Launch {
             folder: None,
             files,
             chat: None,
+            talk: v["talk"].as_bool().unwrap_or(false),
         })
     }
 }
@@ -155,8 +159,17 @@ pub fn parse_command_line(
     cwd: &Path,
 ) -> Result<Command, String> {
     // Older versions of macOS add `-psn_…` when the app is started from Finder.
-    let args = args.into_iter().filter(|a| !a.starts_with("-psn_"));
-    let parsed = options::parse(args.collect(), cwd)?;
+    let args: Vec<_> = args
+        .into_iter()
+        .filter(|a| !a.starts_with("-psn_"))
+        .collect();
+    if args == ["--talk"] {
+        return Ok(Command::Open(Box::new(Launch {
+            talk: true,
+            ..Launch::default()
+        })));
+    }
+    let parsed = options::parse(args, cwd)?;
     if parsed.help {
         return Ok(Command::Help);
     }
@@ -278,6 +291,7 @@ impl Instance {
             .and_then(|_| File::create(root.join("instance.lock")))
             .ok()
             .filter(|f| f.try_lock().is_ok());
+        FIRST.store(lock.is_some(), Ordering::Relaxed);
         Self { requests, lock }
     }
 
@@ -286,7 +300,7 @@ impl Instance {
         if self.lock.is_some()
             || launch.folder.is_some()
             || launch.chat.is_some()
-            || launch.files.is_empty()
+            || (launch.files.is_empty() && !launch.talk)
         {
             return false;
         }
@@ -346,6 +360,13 @@ fn take_requests(dir: &Path) -> Vec<Launch> {
         }
     }
     out
+}
+
+/// Whether this is the first of the running apps, which has the assistant on screen.
+static FIRST: AtomicBool = AtomicBool::new(false);
+
+pub fn is_first() -> bool {
+    FIRST.load(Ordering::Relaxed)
 }
 
 /// Whether this app can open local files now (not while it shows a folder on a server).
@@ -465,6 +486,9 @@ mod tests {
         assert_eq!(line(&["--help"]), Ok(Command::Help));
         assert_eq!(line(&["-v"]), Ok(Command::Version));
         assert!(line(&["mcp"]).is_err() && line(&["--nope"]).is_err());
+        let talk = parse(&["--talk"], &d);
+        assert!(talk.talk && !talk.is_empty());
+        assert_eq!(Launch::from_json(&talk.to_json()), Some(talk));
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -503,6 +527,7 @@ mod tests {
                 line: Some(4),
             }],
             chat: None,
+            talk: false,
         };
         assert!(!running.hand_over(&files), "it opens its own files itself");
 

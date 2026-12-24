@@ -274,6 +274,17 @@ pub const DEFS: &[Def] = &[
     },
     b("voice_send", "Chat and agent", "Send what you say right away", "When you finish speaking, send the message instead of leaving it in the box to check first.", false),
     b("voice_replies", "Chat and agent", "Read replies aloud", "When you sent the message by speaking, read the reply with this computer's own voice. On Linux this needs espeak-ng.", false),
+    Def {
+        key: "assistant_side",
+        category: "Chat and agent",
+        title: "Side of the assistant on screen",
+        desc: "Where the floating assistant sits. Takes effect when it next folds or unfolds.",
+        kind: Kind::Choice {
+            default: "right",
+            options: &[("right", "Right"), ("left", "Left")],
+        },
+    },
+    b("assistant_listen", "Chat and agent", "Assistant keeps the conversation going", "After you talked to the assistant on screen, it listens again when it has answered. Nothing said for a while ends it.", true),
     b("agent_allow_all", "Chat and agent", "Run commands without asking", "Claude runs any command, and uses the web, without asking. Deleting files and folders is still always asked about, every time. Off: each new kind of command is asked about.", true),
     b("agent_ask_first_command", "Chat and agent", "Ask before an account's first command", "The first time each account wants to run a command on this PC, ask once. After you allow it, that account runs commands without asking (deleting is still asked).", false),
     b("cursor_shell", "Chat and agent", "Cursor may run shell commands", "Passes --force to Cursor, which then runs any command it chooses without asking. Off by default.", false),

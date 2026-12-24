@@ -30,6 +30,9 @@ impl Workbench {
 
     pub(crate) fn delete_chat(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
         self.forget_subagents(id, window, cx);
+        if self.assistant.chat == Some(id) {
+            self.new_assistant_chat(cx);
+        }
         self.runs.remove(&id);
         self.queued.retain(|q| q.chat_id != id);
         self.close_chat_tab(Some(id), window, cx);
@@ -642,6 +645,10 @@ impl Workbench {
             .flatten();
         allowed_tools.extend(computer.iter().map(|s| s.allow_rule()));
         let choice = self.choice_for(Some(chat_id), provider);
+        let mut instructions = self.settings.text("agent_instructions");
+        if self.assistant.chat == Some(chat_id) {
+            instructions = format!("{instructions}\n\n{}", super::assistant::NOTE);
+        }
         let req = RunRequest {
             config_dir: PathBuf::from(&account.dir),
             prompt,
@@ -651,7 +658,7 @@ impl Workbench {
             allowed_tools,
             approved_removals: grants.removals,
             allow_shell: self.settings.bool("cursor_shell"),
-            instructions: self.settings.text("agent_instructions"),
+            instructions,
             mcp_config: (provider == Provider::Claude)
                 .then(|| self.mcp.claude_config())
                 .flatten(),
@@ -898,7 +905,9 @@ impl Workbench {
         let shown = self.current == Some(chat_id);
         let follow = (shown || self.shows_subagent_of(chat_id)) && self.near_bottom();
         // Text streaming into a chat that is not on screen changes nothing there.
-        let redraw = shown || !matches!(ev, AgentEvent::TextDelta(_));
+        let redraw = shown
+            || self.assistant.chat == Some(chat_id)
+            || !matches!(ev, AgentEvent::TextDelta(_));
         let mount_pair = self.mount.as_ref().map(|m| {
             (
                 m.path.to_string_lossy().into_owned(),
@@ -943,6 +952,7 @@ impl Workbench {
                     self.unread.insert(chat_id);
                 }
                 self.save_tools(chat_id, &tools);
+                self.reply_finished(chat_id, &content, window, cx);
                 if !content.trim().is_empty() {
                     self.save_assistant(chat_id, &account, &content, cx);
                 }
@@ -1061,6 +1071,7 @@ impl Workbench {
                     self.reply_finished(
                         chat_id,
                         if text.is_empty() { &run.buf } else { &text },
+                        window,
                         cx,
                     );
                     // Everything it wrote, not only the final block (Claude's result holds just

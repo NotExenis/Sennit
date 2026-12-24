@@ -3,6 +3,7 @@
 //! The app starts itself again as a small MCP server (`run_server`) for the CLI to talk to, only
 //! for chats where the user switched this on. It ends with the CLI: closing its input stops
 //! whatever it is doing. Nothing here talks to the network.
+pub mod hotkey;
 mod keys;
 #[cfg(target_os = "linux")]
 mod linux;
@@ -39,13 +40,22 @@ trait Desktop {
     fn scroll(&mut self, right: i32, down: i32) -> Result<()>;
     fn key(&mut self, key: Key, down: bool) -> Result<()>;
     fn type_char(&mut self, c: char) -> Result<()>;
+    /// Where the pointer is, if the system tells (Wayland does not).
+    fn pointer(&mut self) -> Option<(i32, i32)> {
+        None
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn on_wayland() -> bool {
+    std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty())
 }
 
 /// Connects to the desktop. May show the system's permission dialog and wait for the answer.
 /// `state_dir` keeps the permission the user chose to have remembered.
 fn open(state_dir: &Path) -> Result<Box<dyn Desktop>> {
     #[cfg(target_os = "linux")]
-    if std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty()) {
+    if on_wayland() {
         return Ok(Box::new(linux::portal::Portal::open(state_dir)?));
     }
     #[cfg(not(target_os = "linux"))]

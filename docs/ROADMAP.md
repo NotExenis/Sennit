@@ -23,8 +23,9 @@ Working notes on where the project is going. Not a promise.
 
 ## Product
 
-- Computer use: run it on macOS and Windows; a stop shortcut that works from any window; voice without pressing buttons (stop at
-  silence, interrupt a reply by talking); a better voice than espeak-ng on Linux.
+- Computer use and the assistant on screen: run them on macOS and Windows; interrupt a reply by talking; pointing at
+  things on the screen; keeping the bubble out of Claude's screenshots (macOS and Windows can); a better voice than
+  espeak-ng on Linux.
 - Language servers: code actions (quick fixes), signature help, document symbols / outline,
   workspace symbol search; lighter markdown rendering for very long chats; terminal splits beyond
   two side by side; the same file in both halves of a split editor.

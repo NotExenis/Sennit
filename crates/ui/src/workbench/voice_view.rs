@@ -10,8 +10,13 @@ use gpui_kit::*;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use voice::{model, Recorder, Speech};
+
+/// The assistant takes this much quiet as the end of what was said.
+const PAUSE: Duration = Duration::from_millis(1100);
+/// It stops listening when nobody says anything for this long.
+const NOBODY: Duration = Duration::from_secs(12);
 
 #[derive(Default)]
 enum Mic {
@@ -32,6 +37,8 @@ enum Mic {
 #[derive(Default)]
 pub(crate) struct Voice {
     mic: Mic,
+    /// What is heard goes to the floating assistant, not into the composer.
+    pub assistant: bool,
     /// Goes up with each start and cancel, so late results of an earlier one are ignored.
     turn: u64,
     problem: String,
@@ -46,6 +53,60 @@ impl Voice {
         self.speaking = None;
         self.answer_in = None;
     }
+
+    pub fn forget_problem(&mut self) {
+        self.problem.clear();
+    }
+
+    pub fn is_off(&self) -> bool {
+        matches!(self.mic, Mic::Off) && self.speaking.is_none()
+    }
+
+    /// How loud it is, while listening.
+    pub fn level(&self) -> Option<f32> {
+        match &self.mic {
+            Mic::Listening(recorder) => Some(recorder.hearing().level),
+            _ => None,
+        }
+    }
+
+    /// What there is to say about the microphone and the voice.
+    pub fn shows(&self) -> Option<Shows> {
+        let (text, offer, busy) = match &self.mic {
+            Mic::Asking => (ask_for_model(), Some("Download"), false),
+            Mic::Downloading { done, .. } => {
+                let done = done.load(Ordering::Relaxed);
+                let (done, all) = (mb(done), mb(model::SIZE));
+                let text = format!("Downloading the speech model: {done} of {all} MB");
+                (text, None, true)
+            }
+            Mic::Opening => ("Opening the microphone…".into(), None, true),
+            Mic::Listening(_) => ("Listening…".into(), None, false),
+            Mic::Understanding => ("Working out what you said…".into(), None, true),
+            Mic::Off if self.speaking.is_some() => ("Speaking…".into(), None, false),
+            Mic::Off if !self.problem.is_empty() => (self.problem.clone(), None, false),
+            Mic::Off => return None,
+        };
+        Some(Shows { text, offer, busy })
+    }
+}
+
+fn ask_for_model() -> String {
+    format!(
+        "To understand speech on this computer, Sennit needs a speech model: one download of {} MB \
+         from {}. What you say is never sent anywhere; only the text of it goes to the assistant. \
+         Download it?",
+        mb(model::SIZE),
+        model::HOST
+    )
+}
+
+/// See `Voice::shows`.
+pub(crate) struct Shows {
+    pub text: String,
+    /// Asks whether the speech model may be downloaded: the label of the yes button.
+    pub offer: Option<&'static str>,
+    pub busy: bool,
 }
 
 fn model_dir() -> PathBuf {
@@ -76,7 +137,20 @@ impl Workbench {
     }
 
     pub(crate) fn microphone_clicked(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.microphone(false, window, cx);
+    }
+
+    /// Starts or ends listening, for the composer or for the floating assistant.
+    pub(crate) fn microphone(
+        &mut self,
+        assistant: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.voice.problem.clear();
+        if matches!(self.voice.mic, Mic::Off | Mic::Asking) {
+            self.voice.assistant = assistant;
+        }
         match &self.voice.mic {
             Mic::Off if !voice::supported() => {
                 self.voice.problem =
@@ -85,6 +159,8 @@ impl Workbench {
             Mic::Off if !model::installed(&model_dir()) => self.voice.mic = Mic::Asking,
             Mic::Off => self.start_listening(window, cx),
             Mic::Listening(_) => self.stop_listening(window, cx),
+            // The assistant keeps asking: its button is what brought the question up.
+            Mic::Asking if assistant => {}
             Mic::Asking => self.voice.mic = Mic::Off,
             Mic::Downloading { .. } | Mic::Opening | Mic::Understanding => {}
         }
@@ -100,13 +176,18 @@ impl Workbench {
         let opening = cx.background_spawn(async { Recorder::start() });
         cx.spawn_in(window, async move |this, cx| {
             let opened = opening.await;
-            this.update(cx, |this, cx| {
+            this.update_in(cx, |this, window, cx| {
                 // Cancelled meanwhile: dropping the recorder closes the microphone.
                 if this.voice.turn != turn {
                     return;
                 }
                 this.voice.mic = match opened {
-                    Ok(recorder) => Mic::Listening(recorder),
+                    Ok(recorder) => {
+                        if this.voice.assistant {
+                            this.notice_the_end(window, cx);
+                        }
+                        Mic::Listening(recorder)
+                    }
                     Err(e) => {
                         this.voice.problem = format!("Could not listen: {e}.");
                         Mic::Off
@@ -115,6 +196,39 @@ impl Workbench {
                 cx.notify();
             })
             .ok();
+        })
+        .detach();
+    }
+
+    /// Closes the microphone by itself once a sentence is over, or when nobody speaks.
+    fn notice_the_end(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (turn, start) = (self.voice.turn, Instant::now());
+        cx.spawn_in(window, async move |this, cx| loop {
+            cx.background_executor()
+                .timer(Duration::from_millis(100))
+                .await;
+            let going = this.update_in(cx, |this, window, cx| {
+                let Mic::Listening(recorder) = &this.voice.mic else {
+                    return false;
+                };
+                if this.voice.turn != turn {
+                    return false;
+                }
+                let now = recorder.hearing();
+                if now.spoke && now.quiet >= PAUSE {
+                    this.stop_listening(window, cx);
+                    return false;
+                }
+                if !now.spoke && start.elapsed() >= NOBODY {
+                    this.assistant_heard_nothing();
+                    this.cancel_voice(cx);
+                    return false;
+                }
+                true
+            });
+            if !going.unwrap_or(false) {
+                break;
+            }
         })
         .detach();
     }
@@ -142,6 +256,7 @@ impl Workbench {
                     Ok(text) if text.is_empty() => {
                         this.voice.problem =
                             "Nothing was heard. Is the right microphone on?".into();
+                        this.assistant_heard_nothing();
                     }
                     Ok(text) => this.spoken(&text, this.current == chat, window, cx),
                     Err(e) => this.voice.problem = format!("Could not understand: {e}."),
@@ -155,6 +270,12 @@ impl Workbench {
 
     /// Puts what was said after what is already in the box, and sends it if the user wants that.
     fn spoken(&mut self, text: &str, same_chat: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.voice.assistant {
+            if self.ask_assistant(text, window, cx) {
+                self.voice.answer_in = self.assistant.chat;
+            }
+            return;
+        }
         let written = self.chat_input.read(cx).value().to_string();
         let full = joined(&written, text);
         self.chat_input.update(cx, |s, cx| {
@@ -172,18 +293,29 @@ impl Workbench {
     }
 
     /// A reply is complete: read it aloud if it answers something that was said.
-    pub(crate) fn reply_finished(&mut self, chat_id: i64, text: &str, cx: &mut Context<Self>) {
-        if self.voice.answer_in != Some(chat_id) {
-            return;
+    pub(crate) fn reply_finished(
+        &mut self,
+        chat_id: i64,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let listen_again = self.assistant_replied(chat_id, text);
+        let spoken = self.voice.answer_in == Some(chat_id);
+        if spoken {
+            self.voice.answer_in = None;
         }
-        self.voice.answer_in = None;
-        if !self.settings.bool("voice_replies") || !matches!(self.voice.mic, Mic::Off) {
+        let aloud = self.settings.bool("voice_replies") && matches!(self.voice.mic, Mic::Off);
+        if !spoken || !aloud {
+            if listen_again {
+                self.assistant_listens_again(window, cx);
+            }
             return;
         }
         let (text, language) = (text.to_string(), self.settings.text("voice_language"));
         let turn = self.voice.turn;
         let start = cx.background_spawn(async move { Speech::start(&text, &language) });
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             let started = start.await;
             let went = this.update(cx, |this, cx| {
                 match started {
@@ -198,10 +330,13 @@ impl Workbench {
                 cx.background_executor()
                     .timer(Duration::from_millis(400))
                     .await;
-                let going = this.update(cx, |this, cx| {
+                let going = this.update_in(cx, |this, window, cx| {
                     let done = this.voice.speaking.as_mut().is_none_or(|s| s.is_done());
                     if done {
                         this.voice.speaking = None;
+                        if listen_again && this.voice.turn == turn {
+                            this.assistant_listens_again(window, cx);
+                        }
                         cx.notify();
                     }
                     !done
@@ -214,7 +349,7 @@ impl Workbench {
         .detach();
     }
 
-    fn download_model(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn download_model(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (done, cancel) = (
             Arc::new(AtomicU64::new(0)),
             Arc::new(AtomicBool::new(false)),
@@ -264,7 +399,7 @@ impl Workbench {
         cx.notify();
     }
 
-    fn cancel_voice(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn cancel_voice(&mut self, cx: &mut Context<Self>) {
         if let Mic::Downloading { cancel, .. } = &self.voice.mic {
             cancel.store(true, Ordering::SeqCst);
         }
@@ -277,32 +412,21 @@ impl Workbench {
 
     /// Says what the microphone or the voice is doing, with a way to stop it.
     pub(crate) fn voice_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        // The assistant's bubble shows it then.
+        if self.voice.assistant {
+            return None;
+        }
         let theme = cx.theme().clone();
-        let (text, button) = match &self.voice.mic {
-            Mic::Asking => (
-                format!(
-                    "To understand speech on this computer, Sennit needs a speech model: one download of \
-                     {} MB from {}. What you say is never sent anywhere; only the text you send goes \
-                     to the assistant. Download it?",
-                    mb(model::SIZE),
-                    model::HOST
-                ),
-                "Not now",
-            ),
-            Mic::Downloading { done, .. } => {
-                let done = done.load(Ordering::Relaxed);
-                let (done, all) = (mb(done), mb(model::SIZE));
-                (format!("Downloading the speech model: {done} of {all} MB"), "Cancel")
-            }
-            Mic::Opening => ("Opening the microphone…".into(), "Cancel"),
-            Mic::Listening(_) => (
-                "Listening. Press the button again when you are done.".into(),
-                "Cancel",
-            ),
-            Mic::Understanding => ("Working out what you said…".into(), "Cancel"),
-            Mic::Off if self.voice.speaking.is_some() => ("Reading the reply aloud.".into(), "Stop"),
-            Mic::Off if !self.voice.problem.is_empty() => (self.voice.problem.clone(), "Close"),
-            Mic::Off => return None,
+        let shows = self.voice.shows()?;
+        let button = match &self.voice.mic {
+            Mic::Asking => "Not now",
+            Mic::Off if self.voice.speaking.is_some() => "Stop",
+            Mic::Off => "Close",
+            _ => "Cancel",
+        };
+        let text = match &self.voice.mic {
+            Mic::Listening(_) => "Listening. Press the button again when you are done.".into(),
+            _ => shows.text,
         };
         let listening = matches!(self.voice.mic, Mic::Listening(_));
         let color = if listening {

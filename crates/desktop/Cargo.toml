@@ -12,12 +12,15 @@ base64 = "0.22.1"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 # Keyboard and mouse on macOS, Windows and X11.
 enigo = { version = "0.6.1", default-features = false, features = ["x11rb"] }
+# A shortcut that works from any program, on macOS, Windows and X11.
+global-hotkey = "0.11"
 
 # Wayland: the system's own remote control and screenshot permission (already in the tree through
 # gpui, with the same async runtime: `tokio` here would change it for gpui too).
 [target.'cfg(target_os = "linux")'.dependencies]
-ashpd = { version = "0.14.3", default-features = false, features = ["async-io", "remote_desktop", "screencast", "screenshot"] }
+ashpd = { version = "0.14.3", default-features = false, features = ["async-io", "global_shortcuts", "remote_desktop", "screencast", "screenshot"] }
 futures-lite = "2"
+async-io = "2"
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "unstable"] }
 x11rb = { version = "0.13", features = ["randr"] }

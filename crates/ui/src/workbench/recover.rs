@@ -113,6 +113,10 @@ impl Workbench {
 
     /// Opens what the app was started with, or what a later start handed over.
     fn open_launch(&mut self, l: Launch, window: &mut Window, cx: &mut Context<Self>) {
+        if l.talk {
+            self.talk_to_assistant(window, cx);
+            return;
+        }
         window.activate_window();
         if let Some(dir) = l.folder {
             self.set_workspace(dir, window, cx);

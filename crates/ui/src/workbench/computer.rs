@@ -115,15 +115,22 @@ impl Workbench {
 
     fn allow_computer(&mut self, cx: &mut Context<Self>) {
         self.computer.asking = None;
+        self.give_computer(self.current, cx);
+    }
+
+    pub(crate) fn give_computer(&mut self, chat: Chat, cx: &mut Context<Self>) {
         // Taking the mouse away from a chat that is using it ends that reply.
         self.computer_off(cx);
-        self.computer.chat = Some(self.current);
+        self.computer.chat = Some(chat);
         cx.notify();
     }
 
     /// Takes the computer back. A reply that can use it is stopped at once.
     pub(crate) fn computer_off(&mut self, cx: &mut Context<Self>) {
         if let Some(Some(id)) = self.computer.chat.take() {
+            if self.assistant.chat == Some(id) {
+                self.assistant.allowed = false;
+            }
             if self.runs.get(&id).is_some_and(|r| r.setup.computer) {
                 self.stop_chat(id, cx);
             }

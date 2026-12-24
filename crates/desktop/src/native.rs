@@ -96,6 +96,10 @@ impl Desktop for Native {
         }
         .map_err(failed)
     }
+
+    fn pointer(&mut self) -> Option<(i32, i32)> {
+        self.enigo.location().ok()
+    }
 }
 
 fn enigo_key(key: Key) -> enigo::Key {

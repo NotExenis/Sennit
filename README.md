@@ -73,6 +73,14 @@ history** across all of them, switching explicitly whenever you like.
   A command allow-list controls what
   the agent may run. MCP servers (command or HTTP) added in Settings are offered to Claude on
   every account.
+- **An assistant on your screen**: press the robot in the left bar and a round button floats above all
+  your programs. Press it (or Ctrl+Alt+Space, from any program) and talk: it notices when you stop, does
+  the work with your mouse and keyboard, and answers in a bubble. Then it listens again until you are
+  silent. Stop, Escape in the bubble, or the same shortcut ends it at once; on macOS, Windows and X11
+  moving your mouse does too. You can also type. It asks for permission each time you start Sennit.
+  `sennit --talk` does the same as the shortcut. It works from still pictures, one turn at a time, so it is
+  slower than a live video assistant. On GNOME (Wayland) it is an ordinary window, as GNOME lets no
+  program float above others.
 - **Claude can use your computer** (off by default): press the monitor button in a chat, and Claude
   can look at your screens, click and type in any program, for that chat only. A bar shows that it is on, with
   a Stop button. Linux (Wayland and X11), macOS and Windows; only tested on Linux with KDE so far.

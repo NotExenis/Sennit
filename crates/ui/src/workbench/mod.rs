@@ -9,6 +9,8 @@ use std::path::PathBuf;
 use store::{Account, Chat, Db, Message as ChatMessage, UsageRecord};
 
 mod accounts;
+pub(crate) mod assistant;
+mod assistant_view;
 mod attempts_view;
 mod change_preview;
 mod chat;
@@ -124,6 +126,8 @@ actions!(
         TogglePalette,
         NewChatAction,
         ToggleMicrophone,
+        ToggleAssistant,
+        TalkToAssistant,
         NextChat,
         PreviousChat,
         CloseChatTab,
@@ -393,6 +397,8 @@ pub struct Workbench {
     pub(crate) chat_options: launch_chat::PerChat,
     /// Which chat may use the mouse and keyboard.
     pub(crate) computer: computer::Computer,
+    /// The assistant that floats on the screen.
+    pub(crate) assistant: assistant::Assistant,
     /// The microphone and the voice.
     pub(crate) voice: voice_view::Voice,
     /// Tasks given to several accounts at once (the Attempts page).
@@ -973,6 +979,7 @@ impl Workbench {
             chat_options,
             computer: Default::default(),
             voice: Default::default(),
+            assistant: Default::default(),
             attempts,
             new_chat_name: None,
             notice: String::new(),
@@ -1314,6 +1321,9 @@ impl Workbench {
             this.theme_choice = t;
             this.apply_theme_choice(cx);
         }
+        if !empty {
+            this.restore_assistant(window, cx);
+        }
         let local = folder.is_some() || with_files;
         if let Some(dir) = folder.or(workspace) {
             this.open_local(dir, window, cx);
@@ -1477,6 +1487,12 @@ impl Render for Workbench {
             .on_action(cx.listener(|this, _: &NewChatAction, window, cx| this.new_chat(window, cx)))
             .on_action(cx.listener(|this, _: &ToggleMicrophone, window, cx| {
                 this.microphone_clicked(window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ToggleAssistant, window, cx| {
+                this.toggle_assistant(window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &TalkToAssistant, window, cx| {
+                this.talk_to_assistant(window, cx)
             }))
             .on_action(cx.listener(|this, _: &NextChat, window, cx| this.cycle_chat(1, window, cx)))
             .on_action(

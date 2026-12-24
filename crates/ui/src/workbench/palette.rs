@@ -123,6 +123,11 @@ impl Workbench {
                 &["microphone", "voice", "dictate"],
                 ToggleMicrophone,
             ),
+            item(
+                "Assistant on screen: show or close",
+                &["voice", "bubble", "computer use", "skydive", "talk"],
+                ToggleAssistant,
+            ),
             item("Next chat", &["switch", "tab"], NextChat),
             item("Previous chat", &["switch", "tab"], PreviousChat),
             item("Close chat tab", &["conversation"], CloseChatTab),

@@ -9,6 +9,7 @@ use ashpd::desktop::remote_desktop::{
 use ashpd::desktop::screencast::{Screencast, SelectSourcesOptions, SourceType};
 use ashpd::desktop::screenshot::Screenshot;
 use ashpd::desktop::{PersistMode, Session};
+use ashpd::zbus;
 use futures_lite::future::block_on;
 use image::{imageops, RgbImage};
 use std::path::{Path, PathBuf};
@@ -24,6 +25,7 @@ struct Screen {
 }
 
 pub struct Portal {
+    bus: zbus::Connection,
     remote: RemoteDesktop,
     session: Session<RemoteDesktop>,
     screens: Vec<Screen>,
@@ -47,14 +49,15 @@ impl Portal {
     }
 
     async fn connect(token_file: PathBuf) -> Result<Self> {
-        // Lets the dialogs name the app. Fails harmlessly without an installed desktop entry.
-        if let Ok(id) = "sennit".try_into() {
-            let _ = ashpd::register_host_app(id).await;
-        }
         let unavailable =
             |e| format!("this desktop has no remote control permission (xdg-desktop-portal): {e}");
-        let remote = RemoteDesktop::new().await.map_err(unavailable)?;
-        let cast = Screencast::new().await.map_err(unavailable)?;
+        let bus = super::bus().await.map_err(|e| unavailable(e.into()))?;
+        let remote = RemoteDesktop::with_connection(bus.clone())
+            .await
+            .map_err(unavailable)?;
+        let cast = Screencast::with_connection(bus.clone())
+            .await
+            .map_err(unavailable)?;
         let session = remote
             .create_session(Default::default())
             .await
@@ -114,6 +117,7 @@ impl Portal {
             return Err("the user shared no screen".into());
         }
         Ok(Self {
+            bus,
             remote,
             session,
             screens,
@@ -143,7 +147,7 @@ impl Desktop for Portal {
 
     fn capture(&mut self, screen: usize) -> Result<RgbImage> {
         let screen = self.screen(screen)?;
-        let picture = take_picture()?;
+        let picture = take_picture(&self.bus)?;
         let shared = self
             .screens
             .iter()
@@ -213,11 +217,12 @@ impl Desktop for Portal {
 }
 
 /// A picture of the whole desktop.
-fn take_picture() -> Result<RgbImage> {
+fn take_picture(bus: &zbus::Connection) -> Result<RgbImage> {
     let mut tries = 0;
     loop {
         let shot = block_on(async {
             Screenshot::request()
+                .connection(Some(bus.clone()))
                 .interactive(false)
                 .modal(false)
                 .send()

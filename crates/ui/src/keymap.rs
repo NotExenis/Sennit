@@ -435,6 +435,22 @@ pub static COMMANDS: &[Command] = &[
         wb::ToggleMicrophone
     ),
     cmd!(
+        "assistant",
+        "Show or close the assistant on screen",
+        "Chat",
+        "",
+        false,
+        wb::ToggleAssistant
+    ),
+    cmd!(
+        "assistant_talk",
+        "Talk to the assistant, or stop it",
+        "Chat",
+        "",
+        false,
+        wb::TalkToAssistant
+    ),
+    cmd!(
         "next_chat",
         "Next chat",
         "Chat",

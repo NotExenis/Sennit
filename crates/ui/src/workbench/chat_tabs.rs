@@ -94,6 +94,7 @@ impl Workbench {
 
     /// Shows a chat message as a pop-up, naming the chat when it is not the one on screen.
     pub(crate) fn chat_notice(&mut self, chat_id: i64, text: String) {
+        self.assistant.failed(chat_id, &text);
         self.notice = if self.current == Some(chat_id) {
             text
         } else {

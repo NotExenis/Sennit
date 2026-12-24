@@ -53,6 +53,7 @@ pub fn run_server(state_dir: &Path) {
         open: crate::open,
         desktop: None,
         shown: Shown::new(),
+        left_at: None,
     };
     for line in rx {
         if STOP.load(Ordering::SeqCst) {
@@ -79,6 +80,15 @@ struct Server {
     desktop: Option<Box<dyn Desktop>>,
     /// Size of the last full screenshot of each screen, which coordinates refer to.
     shown: Shown,
+    /// Where the pointer was after the last action, to notice the user taking the mouse.
+    left_at: Option<(i32, i32)>,
+}
+
+/// The pointer has to be this far off before it counts as the user's hand.
+const TAKEN: u32 = 40;
+
+fn taken(left_at: (i32, i32), now: (i32, i32)) -> bool {
+    left_at.0.abs_diff(now.0).max(left_at.1.abs_diff(now.1)) > TAKEN
 }
 
 type Shown = HashMap<usize, (u32, u32)>;
@@ -161,7 +171,18 @@ impl Server {
             };
             return show(desktop.as_mut(), &mut self.shown, screen, count, region);
         }
-        act(desktop.as_mut(), &self.shown, screen, tool, args)?;
+        if let Some((was, now)) = self.left_at.take().zip(desktop.pointer()) {
+            if tool != "wait" && taken(was, now) {
+                return Err(
+                    "The user moved the mouse: they want control back. Do nothing more \
+                            on the screen. Say briefly what is done and what is left."
+                        .into(),
+                );
+            }
+        }
+        let done = act(desktop.as_mut(), &self.shown, screen, tool, args);
+        self.left_at = desktop.pointer();
+        done?;
         pause(SETTLE)?;
         show(desktop.as_mut(), &mut self.shown, screen, count, None)
     }
@@ -450,6 +471,19 @@ mod tests {
         static LOG: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
     }
 
+    #[test]
+    fn a_moved_mouse_means_the_user_wants_it() {
+        assert!(!taken((100, 100), (130, 80)));
+        assert!(taken((100, 100), (100, 160)));
+        let mut s = server();
+        let click = json!({"x": 5, "y": 5});
+        s.call("click", &click).unwrap();
+        // The fake pointer never moves from 0,0.
+        s.left_at = Some((500, 500));
+        assert!(s.call("click", &click).unwrap_err().contains("moved"));
+        assert!(s.call("click", &click).is_ok(), "asked again: go on");
+    }
+
     /// One 3136x1764 screen that writes down what happens to it. Pressing F12 fails.
     struct Fake;
 
@@ -483,6 +517,9 @@ mod tests {
         fn type_char(&mut self, c: char) -> Result<()> {
             log(format!("type {c:?}"))
         }
+        fn pointer(&mut self) -> Option<(i32, i32)> {
+            Some((0, 0))
+        }
     }
 
     fn server() -> Server {
@@ -492,6 +529,7 @@ mod tests {
             open: |_| Ok(Box::new(Fake)),
             desktop: None,
             shown: Shown::from([(0, (1568, 882))]),
+            left_at: None,
         }
     }
 
