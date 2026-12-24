@@ -86,7 +86,7 @@ history** across all of them, switching explicitly whenever you like.
   can look at your screens, click and type in any program, for that chat only. A bar shows that it is on, with
   a Stop button. Linux (Wayland and X11), macOS and Windows; only tested on Linux with KDE so far.
 - **Talk to it**: press the microphone, speak, press again. Speech is understood on your computer, after
-  one 190 MB download that it asks about first. Settings has your language, sending right away, and
+  one 415 MB download that it asks about first. Settings has your language, sending right away, and
   reading replies aloud.
 - **Attempts: one task, several accounts**: give the same task to, say, Claude and OpenAI at
   once. Each works in its own copy of your folder (a git worktree, made from the folder as it is,

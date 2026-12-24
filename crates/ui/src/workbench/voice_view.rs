@@ -11,7 +11,8 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use voice::{model, Recorder, Speech};
+use voice::model::{self, Model};
+use voice::{Recorder, Speech};
 
 /// The assistant takes this much quiet as the end of what was said.
 const PAUSE: Duration = Duration::from_millis(900);
@@ -39,6 +40,8 @@ enum Mic {
 #[derive(Default)]
 pub(crate) struct Voice {
     mic: Mic,
+    /// What understands the language of the settings, as of the last press.
+    model: Model,
     /// What is heard goes to the floating assistant, not into the composer.
     pub assistant: bool,
     /// Goes up with each start and cancel, so late results of an earlier one are ignored.
@@ -75,10 +78,10 @@ impl Voice {
     /// What there is to say about the microphone and the voice.
     pub fn shows(&self) -> Option<Shows> {
         let (text, offer, busy) = match &self.mic {
-            Mic::Asking => (ask_for_model(), Some("Download"), false),
+            Mic::Asking => (ask_for_model(self.model), Some("Download"), false),
             Mic::Downloading { done, .. } => {
                 let done = done.load(Ordering::Relaxed);
-                let (done, all) = (mb(done), mb(model::SIZE));
+                let (done, all) = (mb(done), mb(self.model.size()));
                 let text = format!("Downloading the speech model: {done} of {all} MB");
                 (text, None, true)
             }
@@ -93,12 +96,12 @@ impl Voice {
     }
 }
 
-fn ask_for_model() -> String {
+fn ask_for_model(model: Model) -> String {
     format!(
         "To understand speech on this computer, Sennit needs a speech model: one download of {} MB \
          from {}. What you say is never sent anywhere; only the text of it goes to the assistant. \
          Download it?",
-        mb(model::SIZE),
+        mb(model.size()),
         model::HOST
     )
 }
@@ -152,13 +155,14 @@ impl Workbench {
         self.voice.problem.clear();
         if matches!(self.voice.mic, Mic::Off | Mic::Asking) {
             self.voice.assistant = assistant;
+            self.voice.model = Model::for_language(&self.settings.text("voice_language"));
         }
         match &self.voice.mic {
             Mic::Off if !voice::supported() => {
                 self.voice.problem =
                     "This processor is too old for speech recognition (it needs AVX2).".into();
             }
-            Mic::Off if !model::installed(&model_dir()) => self.voice.mic = Mic::Asking,
+            Mic::Off if !self.voice.model.installed(&model_dir()) => self.voice.mic = Mic::Asking,
             Mic::Off => self.start_listening(window, cx),
             Mic::Listening(_) => self.stop_listening(window, cx),
             // The assistant keeps asking: its button is what brought the question up.
@@ -177,7 +181,8 @@ impl Workbench {
         let turn = self.voice.turn;
         let opening = cx.background_spawn(async { Recorder::start() });
         // Loading the model takes a moment that would otherwise come after the sentence.
-        cx.background_spawn(async { voice::get_ready(&model::path(&model_dir())) })
+        let model = self.voice.model;
+        cx.background_spawn(async move { voice::get_ready(model, &model_dir()) })
             .detach();
         cx.spawn_in(window, async move |this, cx| {
             let opened = opening.await;
@@ -256,11 +261,11 @@ impl Workbench {
             return;
         };
         let turn = self.voice.turn;
-        let language = self.settings.text("voice_language");
+        let (model, language) = (self.voice.model, self.settings.text("voice_language"));
         let chat = self.current;
         let work = cx.background_spawn(async move {
             let samples = recorder.finish()?;
-            voice::transcribe(&model::path(&model_dir()), &samples, &language)
+            voice::transcribe(model, &model_dir(), &samples, &language)
         });
         cx.spawn_in(window, async move |this, cx| {
             let heard = work.await;
@@ -376,12 +381,12 @@ impl Workbench {
             cancel: cancel.clone(),
         };
         self.voice.turn += 1;
-        let turn = self.voice.turn;
+        let (turn, model) = (self.voice.turn, self.voice.model);
         // It blocks for minutes, so it gets a thread of its own.
         let (tx, rx) = tokio::sync::oneshot::channel();
         std::thread::spawn(move || {
             let store = |bytes| done.store(bytes, Ordering::Relaxed);
-            let _ = tx.send(model::download(&model_dir(), &cancel, store));
+            let _ = tx.send(model.download(&model_dir(), &cancel, store));
         });
         cx.spawn_in(window, async move |this, cx| {
             let result = rx.await.unwrap_or_else(|_| Err("it stopped".into()));

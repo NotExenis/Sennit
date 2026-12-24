@@ -10,6 +10,13 @@ publish.workspace = true
 sha2 = "0.10"
 # Speech recognition on this computer (whisper.cpp).
 whisper-rs = "0.16"
+# Builds and links the engine, which Parakeet shares (parakeet/README.md). Exactly this version: its
+# headers are copied here.
+whisper-rs-sys = "=0.15.0"
+
+[build-dependencies]
+# Compiles Parakeet's one source file (already in the tree).
+cc = "1"
 
 # The microphone. Linux uses the sound system's own recorder, so nothing extra is linked there.
 [target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]

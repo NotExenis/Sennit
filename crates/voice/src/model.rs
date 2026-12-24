@@ -6,36 +6,91 @@ use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-/// whisper.cpp's "small" model for all languages, compressed (MIT license). The address names one
-/// revision, so the file behind it cannot change.
-const URL: &str = "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-small-q5_1.bin";
-const SHA256: &str = "ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb";
-pub const SIZE: u64 = 190_085_487;
 /// Shown before the download.
 pub const HOST: &str = "huggingface.co";
 
-/// Where the model is kept. It is only there once it was checked.
-pub fn path(dir: &Path) -> PathBuf {
-    dir.join("ggml-small-q5_1.bin")
+/// A speech model. Each address names one revision, so the file behind it cannot change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Model {
+    /// NVIDIA's Parakeet TDT 0.6B v3, compressed (CC BY 4.0). It finds out itself which of its 25
+    /// European languages is spoken.
+    #[default]
+    Parakeet,
+    /// OpenAI's Whisper "small" for all languages, compressed (MIT license). Slower, and it makes more
+    /// mistakes: only for languages that Parakeet does not know.
+    Whisper,
 }
 
-pub fn installed(dir: &Path) -> bool {
-    std::fs::metadata(path(dir)).is_ok_and(|m| m.is_file() && m.len() == SIZE)
-}
+/// Languages Parakeet knows.
+const PARAKEET: [&str; 25] = [
+    "bg", "cs", "da", "de", "el", "en", "es", "et", "fi", "fr", "hr", "hu", "it", "lt", "lv", "mt",
+    "nl", "pl", "pt", "ro", "ru", "sk", "sl", "sv", "uk",
+];
 
-/// Downloads and checks the model with the system's `curl`. `progress` gets the bytes so far;
-/// setting `cancel` stops it. Blocks until done.
-pub fn download(dir: &Path, cancel: &AtomicBool, progress: impl Fn(u64)) -> Result<(), String> {
-    fetch(URL, SHA256, dir, cancel, progress)
+impl Model {
+    /// The one for a language code, or for `auto`.
+    pub fn for_language(language: &str) -> Self {
+        if language == "auto" || PARAKEET.contains(&language) {
+            Self::Parakeet
+        } else {
+            Self::Whisper
+        }
+    }
+
+    fn url(self) -> &'static str {
+        match self {
+            Self::Parakeet => "https://huggingface.co/ggml-org/parakeet-GGUF/resolve/35156454d1a39de06863303dd209fd2bed6ee079/ggml-parakeet-tdt-0.6b-v3-q4_k.bin",
+            Self::Whisper => "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-small-q5_1.bin",
+        }
+    }
+
+    fn sha256(self) -> &'static str {
+        match self {
+            Self::Parakeet => "8b205b8b39c6535e153de6fb11c51db46125d45c4f16ba496fe41a0fe71b885e",
+            Self::Whisper => "ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb",
+        }
+    }
+
+    /// Bytes to download.
+    pub fn size(self) -> u64 {
+        match self {
+            Self::Parakeet => 415_611_879,
+            Self::Whisper => 190_085_487,
+        }
+    }
+
+    /// Where it is kept. It is only there once it was checked.
+    pub fn path(self, dir: &Path) -> PathBuf {
+        dir.join(match self {
+            Self::Parakeet => "parakeet-tdt-0.6b-v3-q4_k.bin",
+            Self::Whisper => "ggml-small-q5_1.bin",
+        })
+    }
+
+    pub fn installed(self, dir: &Path) -> bool {
+        std::fs::metadata(self.path(dir)).is_ok_and(|m| m.is_file() && m.len() == self.size())
+    }
+
+    /// Downloads and checks it with the system's `curl`. `progress` gets the bytes so far;
+    /// setting `cancel` stops it. Blocks until done.
+    pub fn download(
+        self,
+        dir: &Path,
+        cancel: &AtomicBool,
+        progress: impl Fn(u64),
+    ) -> Result<(), String> {
+        fetch(self.url(), self.sha256(), &self.path(dir), cancel, progress)
+    }
 }
 
 fn fetch(
     url: &str,
     sha256: &str,
-    dir: &Path,
+    file: &Path,
     cancel: &AtomicBool,
     progress: impl Fn(u64),
 ) -> Result<(), String> {
+    let dir = file.parent().unwrap_or(Path::new("."));
     std::fs::create_dir_all(dir).map_err(|e| format!("could not make {}: {e}", dir.display()))?;
     // Two windows may download at once.
     let part = dir.join(format!("model-{}.part", std::process::id()));
@@ -43,7 +98,7 @@ fn fetch(
         if hash(&part).map_err(|e| format!("could not check the download: {e}"))? != sha256 {
             return Err("the downloaded file is not the expected one, so it was deleted".into());
         }
-        std::fs::rename(&part, path(dir)).map_err(|e| format!("could not store the model: {e}"))
+        std::fs::rename(&part, file).map_err(|e| format!("could not store the model: {e}"))
     });
     if result.is_err() {
         let _ = std::fs::remove_file(&part);
@@ -61,7 +116,7 @@ fn curl(url: &str, dest: &Path, cancel: &AtomicBool, progress: impl Fn(u64)) -> 
             "=https",
         ])
         .args(["--connect-timeout", "20", "--speed-time", "60"])
-        .args(["--speed-limit", "1000", "--max-filesize", "200000000", "-o"])
+        .args(["--speed-limit", "1000", "--max-filesize", "500000000", "-o"])
         .arg(dest)
         .arg(url)
         .stdin(Stdio::null())
@@ -107,21 +162,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn languages_get_the_model_that_knows_them() {
+        for known in ["auto", "en", "nl", "uk"] {
+            assert_eq!(Model::for_language(known), Model::Parakeet, "{known}");
+        }
+        for other in ["tr", "zh", "ja", "ko"] {
+            assert_eq!(Model::for_language(other), Model::Whisper, "{other}");
+        }
+    }
+
+    #[test]
     fn only_the_expected_file_is_kept() {
         let dir = std::env::temp_dir().join(format!("sennit-model-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let source = dir.join("source");
+        let (source, file) = (dir.join("source"), Model::Whisper.path(&dir));
         std::fs::write(&source, "hello").unwrap();
         let url = format!("file://{}", source.display());
         let good = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
         let go = AtomicBool::new(false);
-        assert!(fetch(&url, SHA256, &dir, &go, |_| ()).is_err());
-        assert!(!path(&dir).exists());
-        assert!(fetch(&url, good, &dir, &AtomicBool::new(true), |_| ()).is_err());
-        assert!(!path(&dir).exists());
-        fetch(&url, good, &dir, &go, |_| ()).unwrap();
-        assert_eq!(std::fs::read(path(&dir)).unwrap(), b"hello");
-        assert!(!installed(&dir), "the size is checked too");
+        assert!(fetch(&url, Model::Whisper.sha256(), &file, &go, |_| ()).is_err());
+        assert!(!file.exists());
+        assert!(fetch(&url, good, &file, &AtomicBool::new(true), |_| ()).is_err());
+        assert!(!file.exists());
+        fetch(&url, good, &file, &go, |_| ()).unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), b"hello");
+        assert!(!Model::Whisper.installed(&dir), "the size is checked too");
         assert_eq!(
             std::fs::read_dir(&dir).unwrap().count(),
             2,

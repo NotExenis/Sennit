@@ -11,8 +11,10 @@ ships are generated with `scripts/third-party-licenses.py` and must accompany bi
 releases.
 
 Speech recognition uses whisper.cpp, Copyright (c) 2023-2024 The ggml authors, under the MIT license
-(the same text as LICENSE-MIT). The speech model is OpenAI's Whisper "small" in whisper.cpp's
-format (MIT); it is not part of a release but downloaded when the user asks for it.
+(the same text as LICENSE-MIT). The speech models are not part of a release but downloaded when the
+user asks for them: "Parakeet TDT 0.6B v3" by NVIDIA (CC BY 4.0,
+https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3), converted and compressed by the ggml authors, and
+OpenAI's Whisper "small" in whisper.cpp's format (MIT) for languages Parakeet does not know.
 
 Trademarks
 ----------

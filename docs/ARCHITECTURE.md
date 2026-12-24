@@ -28,7 +28,7 @@
 | `remote` | SSH hosts, remote file operations, search, connection checks, sshfs mounts | system `ssh` |
 | `extensions` | manifest, install-time checks, SHA-256 integrity, `wasmi` sandbox runtime | wasmi |
 | `desktop` | screen control: an MCP server over stdio with screenshot, mouse and keyboard tools | ashpd, enigo, xcap |
-| `voice` | microphone, speech recognition (whisper.cpp), model download, reading aloud | whisper-rs, cpal |
+| `voice` | microphone, speech recognition (whisper.cpp), model download, reading aloud | whisper-rs, cc (build), cpal |
 | `lsp` | language server client: finds installed servers, JSON-RPC over stdio, document sync, typed requests | tokio, lsp-types |
 | `ui` | the gpui application; `workbench/` holds the views and state | all of the above |
 
@@ -223,11 +223,15 @@ screen, so display scaling stays in one place.
   pictures. macOS needs Accessibility and Screen Recording for Sennit.
 
 Voice (`voice` crate, `workbench/voice_view.rs`): the microphone button records until it is pressed again,
-the `small` whisper.cpp model turns the sound into text on this computer, and the text goes into the
+a speech model turns the sound into text on this computer, and the text goes into the
 composer (`voice_send` sends it at once). With `voice_replies`, the reply to a spoken message is read
 aloud: the text after the last tool call, without code and tables, by `espeak-ng`, `say` or Windows' speech.
 `Voice.turn` goes up with every start and cancel, so late results are dropped. The model is downloaded to
 `<data>/voice/` after a question and only kept if its SHA-256 is right. On x86 it needs AVX2.
+`model::Model::for_language` picks the model: NVIDIA's Parakeet v3 for the 25 European languages it knows
+and for `auto`, Whisper `small` for the rest (Turkish, Chinese, Japanese, Korean). On 25 Dutch and 25 English test recordings
+Parakeet got 7% and 2% of the words wrong, Whisper `small` 21% and 6%, and it was 3 to 4 times as fast. `whisper-rs` has no
+Parakeet, so `crates/voice/parakeet/` has its source, built on the engine that `whisper-rs-sys` links.
 
 Assistant on screen (`workbench/assistant.rs`, `assistant_view.rs`): a window of its own above all others,
 which shows a round button or a bubble. All state and work are in the `Workbench`; the window only draws it

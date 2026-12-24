@@ -262,7 +262,7 @@ pub const DEFS: &[Def] = &[
         key: "voice_language",
         category: "Chat and agent",
         title: "Language you speak",
-        desc: "For the microphone button in the chat. Picking your language works better and faster than detecting it.",
+        desc: "For the microphone. Detect knows 25 European languages. Pick Turkish, Chinese, Japanese or Korean if you speak that: they need another speech model, which is asked about first.",
         kind: Kind::Choice {
             default: "auto",
             options: &[
