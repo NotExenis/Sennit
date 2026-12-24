@@ -16,8 +16,10 @@ async fn clangd_diagnoses_hovers_finds_and_renames() {
     let dir = std::env::temp_dir().join(format!("lsp-live-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("main.c");
-    let text =
-        "int add(int a, int b) { return a + b; }\nint main(void) { return add(1, 2) + nope; }\n";
+    // The mistake is in a statement of its own: older clangd versions (Apple's) drop the whole
+    // statement around an unknown name in C, and then know nothing about the call either.
+    let text = "int add(int a, int b) { return a + b; }\n\
+                int main(void) { int n = add(1, 2); return n + nope; }\n";
     std::fs::write(&file, text).unwrap();
 
     let (server, mut events) = Server::start(&spec, &dir).await.expect("start");
@@ -41,8 +43,8 @@ async fn clangd_diagnoses_hovers_finds_and_renames() {
         "{diags:?}"
     );
 
-    // `add` in main: line 1, the call starts at column 24.
-    let call = Position::new(1, 25);
+    // `add` in main: line 1, the call starts at column 25.
+    let call = Position::new(1, 26);
     let hover = server.hover(&file, call).await.unwrap();
     assert!(hover.is_some());
     let defs = server.definition(&file, call).await.unwrap();

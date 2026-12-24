@@ -57,6 +57,9 @@ impl<'a> Git<'a> {
         agents::quiet_std(&mut cmd)
             .arg("-C")
             .arg(self.dir)
+            // Files go in and out byte for byte. Git for Windows turns this on, which would
+            // rewrite the line endings in the copies and in the files a kept attempt touches.
+            .args(["-c", "core.autocrlf=false"])
             .args(args)
             .envs(IDENTITY)
             .env("GIT_TERMINAL_PROMPT", "0")
@@ -521,6 +524,50 @@ mod tests {
         assert!(!copy.exists());
         assert!(!git(&repo, &["worktree", "list"]).contains("attempts"));
         assert!(Git::at(&repo).run(&["rev-parse", &pin_ref(7)]).is_err());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Git for Windows' default setting, with files of both kinds in the folder.
+    #[core::prelude::v1::test]
+    fn line_endings_survive_whatever_git_is_set_to() {
+        let (d, repo) = project("crlf");
+        let scratch = d.join("scratch");
+        git(&repo, &["config", "core.autocrlf", "true"]);
+        write(&repo.join("src/win.txt"), "one\r\ntwo\r\n");
+        // As an agent runs git: with the user's own settings.
+        let own_git = |dir: &Path, args: &[&str]| {
+            let out = Command::new("git")
+                .arg("-C")
+                .arg(dir)
+                .args(args)
+                .envs(IDENTITY)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{out:?}");
+            String::from_utf8(out.stdout).unwrap()
+        };
+
+        let base = snapshot(&repo, &scratch).unwrap();
+        let copy = copy_dir(&d.join("data"), 3, 1);
+        add_copy(&repo, &copy, &base).unwrap();
+        assert_eq!(read(&copy.join("src/a.txt")), "one\nTWO\nthree\n");
+        assert_eq!(read(&copy.join("src/win.txt")), "one\r\ntwo\r\n");
+        assert_eq!(own_git(&copy, &["status", "--porcelain"]), "");
+
+        write(&copy.join("src/a.txt"), "one\nTWO\nthree\nfour\n");
+        write(&copy.join("src/win.txt"), "one\r\nTWO\r\n");
+        own_git(&copy, &["add", "-A"]);
+        own_git(
+            &copy,
+            &["-c", "commit.gpgsign=false", "commit", "-q", "-m", "agent"],
+        );
+        let c = changes(&copy, &base, &scratch).unwrap();
+        assert_eq!(c.totals(), (2, 1), "only the edited lines");
+
+        keep(&repo, &c.patch).unwrap();
+        assert_eq!(read(&repo.join("src/a.txt")), "one\nTWO\nthree\nfour\n");
+        assert_eq!(read(&repo.join("src/win.txt")), "one\r\nTWO\r\n");
+        remove_copy(&repo, &copy).unwrap();
         let _ = std::fs::remove_dir_all(&d);
     }
 
