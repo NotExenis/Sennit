@@ -236,7 +236,7 @@ and passes clicks on. Its conversation is an ordinary chat, sent with `dispatch`
 can move one; the bubble measures itself and resizes its window, so nothing next to it is blocked.
 
 - Window kinds: a layer surface on Wayland (the desktop knows its size without the 20 px shadow
-  gpui-component adds, hence the odd margins), `PopUp` elsewhere. GNOME has no layer surfaces: there it is a
+  gpui-component adds, hence the odd margins; it sits in the top middle unless `assistant_side` says left or right), `PopUp` elsewhere. GNOME has no layer surfaces: there it is a
   normal window. X11 gives a `PopUp` no keyboard, so the text box is hidden.
 - Listening ends by itself: `voice::Hearing` follows the loudness against that of the room; 0.9 s of quiet
   after speech sends it, 12 s without speech closes the microphone and ends the conversation. After a reply

@@ -24,7 +24,7 @@ const HELD: Duration = Duration::from_millis(400);
 /// Told to the full agent in the assistant's chat, besides the user's own instructions.
 pub(crate) const NOTE: &str =
     "The user talks to you through a small assistant that floats on their \
-screen, near the side edge. They usually speak, so words may be misheard: go by what makes sense. \
+screen, near an edge. They usually speak, so words may be misheard: go by what makes sense. \
 They read your answer in a small bubble or hear it: answer in one to three short, plain sentences, \
 without headings, tables or lists unless asked. When they ask for something on their computer, do \
 it rather than explain how. Your bubble is on your screenshots too: never click or type in it, and \
@@ -134,11 +134,11 @@ impl Workbench {
     fn place_assistant(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let old = self.assistant.window.take();
         let open = self.assistant.open;
-        let left = self.settings.text("assistant_side") == "left";
+        let place = super::assistant_view::Place::named(&self.settings.text("assistant_side"));
         let main = window.window_handle();
         let wb = cx.entity();
         cx.spawn_in(window, async move |this, cx| {
-            let new = super::assistant_view::open_window(wb, main, open, left, cx).await;
+            let new = super::assistant_view::open_window(wb, main, open, place, cx).await;
             this.update(cx, |this, cx| {
                 match new {
                     // Closed or folded again while this one was opening.

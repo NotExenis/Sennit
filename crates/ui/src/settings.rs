@@ -277,11 +277,11 @@ pub const DEFS: &[Def] = &[
     Def {
         key: "assistant_side",
         category: "Chat and agent",
-        title: "Side of the assistant on screen",
+        title: "Place of the assistant on screen",
         desc: "Where the floating assistant sits. Takes effect when it next folds or unfolds.",
         kind: Kind::Choice {
-            default: "right",
-            options: &[("right", "Right"), ("left", "Left")],
+            default: "top",
+            options: &[("top", "Top middle"), ("right", "Right"), ("left", "Left")],
         },
     },
     b("assistant_quick", "Chat and agent", "Quick assistant", "The assistant on screen does each step the moment it is thought of, and presses buttons by name instead of by picture. Tasks with files, commands or the web still go to the full agent. Off: everything goes to the full agent, which is slower.", true),

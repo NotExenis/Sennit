@@ -22,15 +22,36 @@ const FROM_EDGE: f32 = 18.;
 /// Wayland: the frame gpui-component draws around a window has a shadow this wide.
 #[cfg(target_os = "linux")]
 const SHADOW: f32 = 20.;
-/// How far down the screen: clear of title bar buttons, panels and notifications.
+/// At the top it stays below the menu bar of macOS.
+const FROM_TOP: f32 = if cfg!(target_os = "macos") { 44. } else { 18. };
+/// How far down the screen at a side: clear of title bar buttons, panels and notifications.
 const DOWN: f32 = 0.28;
+
+/// Where on the screen it sits.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Place {
+    Top,
+    Left,
+    Right,
+}
+
+impl Place {
+    /// Reads the setting `assistant_side`.
+    pub fn named(name: &str) -> Self {
+        match name {
+            "left" => Self::Left,
+            "right" => Self::Right,
+            _ => Self::Top,
+        }
+    }
+}
 
 /// Opens the window, on systems without a way to float above others as a small normal one.
 pub(super) async fn open_window(
     wb: Entity<Workbench>,
     main: AnyWindowHandle,
     open: bool,
-    left: bool,
+    place: Place,
     cx: &mut AsyncWindowContext,
 ) -> Result<AnyWindowHandle> {
     let mut last = None;
@@ -38,7 +59,7 @@ pub(super) async fn open_window(
     for kind in kinds() {
         let (wb, float) = (wb.clone(), kind);
         let opening = cx.update(move |_, cx| {
-            let options = options(float, open, left, cx);
+            let options = options(float, open, place, cx);
             if open {
                 let bubble = gpui_kit::open_window(options, cx, move |window, cx| {
                     cx.new(|cx| Bubble::new(wb, main, float.is_layer(), window, cx))
@@ -91,7 +112,7 @@ fn can_type() -> bool {
     !cfg!(target_os = "linux") || std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty())
 }
 
-fn options(float: Float, open: bool, left: bool, cx: &App) -> WindowOptions {
+fn options(float: Float, open: bool, place: Place, cx: &App) -> WindowOptions {
     let size = if open {
         size(px(WIDTH), px(FIRST_HEIGHT))
     } else {
@@ -103,18 +124,34 @@ fn options(float: Float, open: bool, left: bool, cx: &App) -> WindowOptions {
         .or_else(|| cx.displays().into_iter().next())
         .map(|d| d.bounds())
         .unwrap_or_default();
-    let down = screen.size.height * DOWN;
-    let across = if left {
-        px(FROM_EDGE)
-    } else {
-        screen.size.width - size.width - px(FROM_EDGE)
+    let down = match place {
+        Place::Top => px(FROM_TOP),
+        _ => screen.size.height * DOWN,
+    };
+    let across = match place {
+        Place::Top => (screen.size.width - size.width) / 2.,
+        Place::Left => px(FROM_EDGE),
+        Place::Right => screen.size.width - size.width - px(FROM_EDGE),
     };
     let kind = match float {
         #[cfg(target_os = "linux")]
         Float::Layer => {
             use gpui_kit::layer_shell::*;
+            let mut displays = cx.displays().into_iter();
+            let same_width = displays.all(|d| d.bounds().size.width == screen.size.width);
+            let from_left = if place == Place::Top {
+                across
+            } else {
+                px(FROM_EDGE)
+            };
             let shadow = px(if open { SHADOW } else { 0. });
-            let side = if left { Anchor::LEFT } else { Anchor::RIGHT };
+            let side = match place {
+                // Held at no side the desktop centers it, but beside the middle: it does not count
+                // the shadow. Still better when it may choose a screen of another width.
+                Place::Top if !same_width => Anchor::empty(),
+                Place::Top | Place::Left => Anchor::LEFT,
+                Place::Right => Anchor::RIGHT,
+            };
             WindowKind::LayerShell(LayerShellOptions {
                 namespace: "sennit-assistant".into(),
                 layer: Layer::Overlay,
@@ -124,7 +161,7 @@ fn options(float: Float, open: bool, left: bool, cx: &App) -> WindowOptions {
                     down - shadow,
                     px(FROM_EDGE) + shadow,
                     px(0.),
-                    px(FROM_EDGE) - shadow,
+                    from_left - shadow,
                 )),
                 keyboard_interactivity: KeyboardInteractivity::OnDemand,
                 ..Default::default()

@@ -111,8 +111,8 @@ fn open(
     };
     cx.open_window(options, move |window, cx| {
         window.set_input_region(Some(&[]));
-        // From the middle of the side the bubble is on: it is where the assistant lives.
-        let from = point(bounds.size.width * 0.9, bounds.size.height * 0.35);
+        // From the top middle: it is where the assistant normally lives.
+        let from = point(bounds.size.width * 0.5, bounds.size.height * 0.08);
         cx.new(|_| Pointer {
             flight: Flight::new(from, to),
         })
