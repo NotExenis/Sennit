@@ -10,6 +10,10 @@ Lucide (ISC license) through gpui-kit-assets. Full license texts of everything a
 ships are generated with `scripts/third-party-licenses.py` and must accompany binary
 releases.
 
+Speech recognition uses whisper.cpp, Copyright (c) 2023-2024 The ggml authors, under the MIT license
+(the same text as LICENSE-MIT). The speech model is OpenAI's Whisper "small" in whisper.cpp's
+format (MIT); it is not part of a release but downloaded when the user asks for it.
+
 Trademarks
 ----------
 "Claude" and "Anthropic" are trademarks of Anthropic, PBC. "Cursor" is a trademark of

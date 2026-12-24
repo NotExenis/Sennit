@@ -258,6 +258,22 @@ pub const DEFS: &[Def] = &[
     n("chat_font_size", "Chat and agent", "Chat font size", "Text size of the conversation.", 14, 11, 22, 1, "px"),
     b("show_tool_calls", "Chat and agent", "Show tool calls", "List the files the agent read and the commands it ran in the conversation.", true),
     b("allow_edits", "Chat and agent", "Agent may edit files", "Lets the agent create and change files in the open folder. Same as the toggle in the title bar.", true),
+    Def {
+        key: "voice_language",
+        category: "Chat and agent",
+        title: "Language you speak",
+        desc: "For the microphone button in the chat. Picking your language works better and faster than detecting it.",
+        kind: Kind::Choice {
+            default: "auto",
+            options: &[
+                ("auto", "Detect"), ("en", "English"), ("nl", "Dutch"), ("de", "German"), ("fr", "French"),
+                ("es", "Spanish"), ("it", "Italian"), ("pt", "Portuguese"), ("pl", "Polish"), ("tr", "Turkish"),
+                ("ru", "Russian"), ("uk", "Ukrainian"), ("zh", "Chinese"), ("ja", "Japanese"), ("ko", "Korean"),
+            ],
+        },
+    },
+    b("voice_send", "Chat and agent", "Send what you say right away", "When you finish speaking, send the message instead of leaving it in the box to check first.", false),
+    b("voice_replies", "Chat and agent", "Read replies aloud", "When you sent the message by speaking, read the reply with this computer's own voice. On Linux this needs espeak-ng.", false),
     b("agent_allow_all", "Chat and agent", "Run commands without asking", "Claude runs any command, and uses the web, without asking. Deleting files and folders is still always asked about, every time. Off: each new kind of command is asked about.", true),
     b("agent_ask_first_command", "Chat and agent", "Ask before an account's first command", "The first time each account wants to run a command on this PC, ask once. After you allow it, that account runs commands without asking (deleting is still asked).", false),
     b("cursor_shell", "Chat and agent", "Cursor may run shell commands", "Passes --force to Cursor, which then runs any command it chooses without asking. Off by default.", false),

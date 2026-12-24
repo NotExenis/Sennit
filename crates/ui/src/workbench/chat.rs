@@ -804,6 +804,7 @@ impl Workbench {
     }
 
     pub(crate) fn stop_chat(&mut self, chat_id: i64, cx: &mut Context<Self>) {
+        self.voice.quiet();
         self.cut_off(chat_id, STOPPED, cx);
         cx.notify();
     }
@@ -1057,6 +1058,11 @@ impl Workbench {
                     self.add_note(chat_id, &msg);
                     self.chat_notice(chat_id, msg);
                 } else {
+                    self.reply_finished(
+                        chat_id,
+                        if text.is_empty() { &run.buf } else { &text },
+                        cx,
+                    );
                     // Everything it wrote, not only the final block (Claude's result holds just
                     // the text after the last tool call).
                     let content = if run.buf.trim().is_empty() {

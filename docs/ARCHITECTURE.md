@@ -28,10 +28,11 @@
 | `remote` | SSH hosts, remote file operations, search, connection checks, sshfs mounts | system `ssh` |
 | `extensions` | manifest, install-time checks, SHA-256 integrity, `wasmi` sandbox runtime | wasmi |
 | `desktop` | screen control: an MCP server over stdio with screenshot, mouse and keyboard tools | ashpd, enigo, xcap |
+| `voice` | microphone, speech recognition (whisper.cpp), model download, reading aloud | whisper-rs, cpal |
 | `lsp` | language server client: finds installed servers, JSON-RPC over stdio, document sync, typed requests | tokio, lsp-types |
 | `ui` | the gpui application; `workbench/` holds the views and state | all of the above |
 
-`agents`, `store`, `skills`, `terminal`, `remote`, `extensions`, `desktop` and `lsp` never depend on gpui.
+`agents`, `store`, `skills`, `terminal`, `remote`, `extensions`, `desktop`, `voice` and `lsp` never depend on gpui.
 
 ## Editor features
 
@@ -220,6 +221,13 @@ screen, so display scaling stays in one place.
   use: remote control (remembered with a token in `<data>/computer/`) and screenshots (remembered by the system).
 - X11 (`linux/x11.rs`), macOS and Windows (`native.rs`): `enigo` for input, the X server or `xcap` for
   pictures. macOS needs Accessibility and Screen Recording for Sennit.
+
+Voice (`voice` crate, `workbench/voice_view.rs`): the microphone button records until it is pressed again,
+the `small` whisper.cpp model turns the sound into text on this computer, and the text goes into the
+composer (`voice_send` sends it at once). With `voice_replies`, the reply to a spoken message is read
+aloud: the text after the last tool call, without code and tables, by `espeak-ng`, `say` or Windows' speech.
+`Voice.turn` goes up with every start and cancel, so late results are dropped. The model is downloaded to
+`<data>/voice/` after a question and only kept if its SHA-256 is right. On x86 it needs AVX2.
 
 ## Remote (SSH)
 

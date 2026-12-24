@@ -1,0 +1,9 @@
+# The speech engine (whisper.cpp, built by whisper-rs) tunes itself to the building computer unless
+# told not to, and would crash on older processors. These fit x86-64 processors from 2013 on, which
+# `voice::supported` checks at run time; they mean nothing on ARM.
+[env]
+GGML_NATIVE = "OFF"
+GGML_AVX = "ON"
+GGML_AVX2 = "ON"
+GGML_FMA = "ON"
+GGML_F16C = "ON"

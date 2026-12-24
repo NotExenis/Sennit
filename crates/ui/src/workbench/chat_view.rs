@@ -370,7 +370,15 @@ impl Workbench {
                     )
                     .children(self.computer_button(cx))
                     .child(div().flex_1().min_w_0().child(picker))
-                    .child(div().flex_none().child(action)),
+                    .child(
+                        div()
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .gap_1()
+                            .child(self.microphone_button(cx))
+                            .child(action),
+                    ),
             );
 
         if let Some(bar) = self.subagent_bar(cx) {
@@ -397,6 +405,9 @@ impl Workbench {
         }
         if let Some(p) = self.other_project_bar(cx) {
             foot = foot.child(p);
+        }
+        if let Some(v) = self.voice_bar(cx) {
+            foot = foot.child(v);
         }
         if let Some(c) = self.computer_bar(cx) {
             foot = foot.child(c);

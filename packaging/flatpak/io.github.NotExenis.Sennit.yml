@@ -48,7 +48,7 @@ modules:
       - install -Dm755 host-run /app/libexec/host-bin/host-run
       - |
         for name in claude cursor-agent agent codex git ssh sftp scp ssh-keygen sshfs fusermount3 \
-            fusermount xdg-open host-shell; do
+            fusermount xdg-open host-shell pw-record parecord arecord espeak-ng; do
           ln -s host-run "/app/libexec/host-bin/$name"
         done
       - install -Dm644 -t /app/share/doc/sennit share/doc/sennit/*

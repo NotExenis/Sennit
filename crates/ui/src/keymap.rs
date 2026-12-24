@@ -427,6 +427,14 @@ pub static COMMANDS: &[Command] = &[
     ),
     cmd!("new_chat", "New chat", "Chat", "", false, wb::NewChatAction),
     cmd!(
+        "microphone",
+        "Speak a message (start and stop)",
+        "Chat",
+        "",
+        false,
+        wb::ToggleMicrophone
+    ),
+    cmd!(
         "next_chat",
         "Next chat",
         "Chat",

@@ -76,6 +76,9 @@ history** across all of them, switching explicitly whenever you like.
 - **Claude can use your computer** (off by default): press the monitor button in a chat, and Claude
   can look at your screens, click and type in any program, for that chat only. A bar shows that it is on, with
   a Stop button. Linux (Wayland and X11), macOS and Windows; only tested on Linux with KDE so far.
+- **Talk to it**: press the microphone, speak, press again. Speech is understood on your computer, after
+  one 190 MB download that it asks about first. Settings has your language, sending right away, and
+  reading replies aloud.
 - **Attempts: one task, several accounts**: give the same task to, say, Claude and OpenAI at
   once. Each works in its own copy of your folder (a git worktree, made from the folder as it is,
   unsaved changes included), so they can't get in each other's way or touch your files. When an
@@ -108,7 +111,8 @@ history** across all of them, switching explicitly whenever you like.
 ## Privacy and safety
 
 - The app makes **no network connections of its own** and has no telemetry. Only the CLIs you
-  installed (and `ssh`/`git` when you use those features) touch the network. The one exception is
+  installed (and `ssh`/`git` when you use those features) touch the network. There are two exceptions: the
+  **speech model**, downloaded once from huggingface.co if you say yes when you first press the microphone, and
   an **optional update check** (Settings, off by default): one anonymous request to GitHub for
   the latest *release*, through the system `curl`. It only tells you a newer version exists.
   A release is downloaded and installed only when you press "Check for updates" in Settings, and

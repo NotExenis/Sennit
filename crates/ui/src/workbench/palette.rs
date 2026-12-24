@@ -118,6 +118,11 @@ impl Workbench {
                 SelectAllMatches,
             ),
             item("New chat", &["conversation"], NewChatAction),
+            item(
+                "Speak a message",
+                &["microphone", "voice", "dictate"],
+                ToggleMicrophone,
+            ),
             item("Next chat", &["switch", "tab"], NextChat),
             item("Previous chat", &["switch", "tab"], PreviousChat),
             item("Close chat tab", &["conversation"], CloseChatTab),

@@ -30,6 +30,7 @@ sennit/
     skills/             # skill parsing/validation, bundled skills (bundled/<name>/SKILL.md), folder import, per-account sync. No UI.
     extensions/         # (M9) extension packages: manifest, install-time checks, sandboxed WASM runtime (wasmi), snippets/theme validation. No UI.
     desktop/            # screen control for the agent: MCP server over stdio, screenshots, mouse, keyboard. No UI.
+    voice/              # microphone, speech recognition on this computer (whisper.cpp), reading aloud. No UI.
     lsp/                # language server client: installed servers only, JSON-RPC over stdio, document sync. No UI.
     terminal/           # shell in a PTY (portable-pty) + VT emulator (vt100), snapshots of the screen. No UI.
     ui/                 # gpui binary: the whole frontend (workbench views, editor, chat, accounts)
@@ -37,7 +38,7 @@ sennit/
   CLAUDE.md
 ```
 
-Dependency direction: `ui -> desktop`, `ui -> lsp`, `ui -> extensions`, `ui -> agents`, `ui -> store`, `ui -> skills`, `ui -> terminal`. `agents` and `store` must never depend on gpui or any UI crate.
+Dependency direction: `ui -> desktop`, `ui -> voice`, `ui -> lsp`, `ui -> extensions`, `ui -> agents`, `ui -> store`, `ui -> skills`, `ui -> terminal`. `agents` and `store` must never depend on gpui or any UI crate.
 
 ## Architecture rules
 
@@ -54,6 +55,10 @@ Dependency direction: `ui -> desktop`, `ui -> lsp`, `ui -> extensions`, `ui -> a
 10. **Skills (M8):** a skill is a folder with `SKILL.md`. Bundled skills are written by us and embedded in the binary; do not copy third-party skill text without checking its license. Sync skills into each account's own config dir, track what the app installed, and never overwrite or delete anything it did not install. Imported skills are user-initiated and shown before they are enabled.
 11. **Extensions (M9):** extension code only ever runs as WebAssembly inside the `extensions` crate's sandbox (wasmi, fuel + memory limits, fresh instance per call). A module may import only the `ide` host functions, each gated by a permission the manifest declared and the user approved at install; the host re-checks on every call and applies effects (editor insert, file writes) itself, inside the open local folder only. No network, no processes, no WASI, ever. Never run extension code natively or load native libraries. Install-time checks (manifest, file allow-list, module import audit, content validation) and the SHA-256 re-check at load are security boundaries: keep them strict and covered by tests. Only manifest-referenced files are copied from an extension folder. `extensions-sdk/` is a separate workspace for `wasm32-unknown-unknown` (`rustup target add wasm32-unknown-unknown`), not part of `cargo test --workspace`; its example's `ext.wasm` is committed because the crate's end-to-end tests run it (`extensions-sdk/build-example.sh` rebuilds it).
 12. **Computer use:** screen control is off by default, switched on by the user per chat after a clear question, never saved, held by one chat at a time, and always shown with a Stop button while it is on. Stopping must end it at once (the server exits when its input closes, and lets go of held keys and buttons). Use the system's own permission dialogs (Wayland: xdg-desktop-portal); never work around them. No shell, file or network tools in that server. Screenshots go to the CLI only: never store or log them.
+13. **Voice:** speech is recognized on this computer; recordings stay in memory and are never saved, logged or sent. The microphone is open only between the user's two presses, and visibly so. Replies are read aloud only by the system's own voice. `.cargo/config.toml` keeps the speech engine from tuning itself to the building computer: do not remove it.
+
+## Dependencies added for voice (justification)
+`whisper-rs` (whisper.cpp, about 2 MB; needs `cmake` and a C++ compiler to build), `cpal` (microphone on macOS and Windows only; Linux runs `pw-record`, `parecord` or `arecord`, so no sound library is linked), `sha2` (already in the tree).
 
 ## Dependencies added for computer use (justification)
 `enigo` (mouse and keyboard on macOS, Windows and X11), `xcap` (screenshots on macOS and Windows only; on Linux it would link PipeWire), `ashpd` (the Wayland portals; already in the tree through gpui, keep its `async-io` feature: `tokio` would change it for gpui too), `wayland-client`/`wayland-protocols` (size of the whole desktop), `x11rb` (X11 screenshots), `futures-lite`, `windows-sys`, `image`, `base64` (all already in the tree).
@@ -85,7 +90,7 @@ Dependency direction: `ui -> desktop`, `ui -> lsp`, `ui -> extensions`, `ui -> a
 ## Privacy / safety
 
 - Treat users' emails, account names, and chat contents as private. Never put them in logs at info level or above, test fixtures, commit messages, or network requests.
-- The app makes no network calls of its own. Only the vendor CLIs (and `ssh`/`git` when used) talk to the network, plus whatever the user's own installed language servers and formatters do (for example rust-analyzer running cargo, which may fetch crates). The single exception is the opt-in update check in `ui/src/update.rs` (off by default, one anonymous request for the latest *release*, via system `curl`, never downloads or installs on its own). Installing happens only when the user presses "Check for updates" or "Update now" in Settings, and only after the signature and checksum verify. Do not add automatic (startup or background) downloading or installing of updates, and never update from a branch or commit.
+- The app makes no network calls of its own. Only the vendor CLIs (and `ssh`/`git` when used) talk to the network, plus whatever the user's own installed language servers and formatters do (for example rust-analyzer running cargo, which may fetch crates). There are two exceptions. The first is the speech model for the microphone button (`voice::model`): one fixed file (pinned revision and SHA-256) from huggingface.co through system `curl`, only after the user presses Download on a question that names the size and the host; never in the background, never again once it is there. The second is the opt-in update check in `ui/src/update.rs` (off by default, one anonymous request for the latest *release*, via system `curl`, never downloads or installs on its own). Installing happens only when the user presses "Check for updates" or "Update now" in Settings, and only after the signature and checksum verify. Do not add automatic (startup or background) downloading or installing of updates, and never update from a branch or commit.
 
 ## Commands
 

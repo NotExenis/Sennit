@@ -64,6 +64,7 @@ mod terminal_view;
 mod toast;
 mod usage_card;
 mod usage_page;
+mod voice_view;
 mod watch;
 mod welcome;
 
@@ -122,6 +123,7 @@ actions!(
         CloseAllTabs,
         TogglePalette,
         NewChatAction,
+        ToggleMicrophone,
         NextChat,
         PreviousChat,
         CloseChatTab,
@@ -391,6 +393,8 @@ pub struct Workbench {
     pub(crate) chat_options: launch_chat::PerChat,
     /// Which chat may use the mouse and keyboard.
     pub(crate) computer: computer::Computer,
+    /// The microphone and the voice.
+    pub(crate) voice: voice_view::Voice,
     /// Tasks given to several accounts at once (the Attempts page).
     pub(crate) attempts: attempts_view::Attempts,
     /// Title for the new chat, when one was given on the command line.
@@ -968,6 +972,7 @@ impl Workbench {
             idle_choices: HashMap::new(),
             chat_options,
             computer: Default::default(),
+            voice: Default::default(),
             attempts,
             new_chat_name: None,
             notice: String::new(),
@@ -1470,6 +1475,9 @@ impl Render for Workbench {
                 cx.listener(|this, _: &TogglePalette, window, cx| this.toggle_palette(window, cx)),
             )
             .on_action(cx.listener(|this, _: &NewChatAction, window, cx| this.new_chat(window, cx)))
+            .on_action(cx.listener(|this, _: &ToggleMicrophone, window, cx| {
+                this.microphone_clicked(window, cx)
+            }))
             .on_action(cx.listener(|this, _: &NextChat, window, cx| this.cycle_chat(1, window, cx)))
             .on_action(
                 cx.listener(|this, _: &PreviousChat, window, cx| this.cycle_chat(-1, window, cx)),
