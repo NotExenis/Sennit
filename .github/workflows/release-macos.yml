@@ -1,0 +1,53 @@
+name: Release (macOS build)
+
+# One build of the universal app and its dmg on the given kind of machine; called by release.yml.
+on:
+  workflow_call:
+    inputs:
+      runner:
+        type: string
+        required: true
+      version:
+        type: string
+        required: true
+    outputs:
+      built:
+        description: '"yes" when the dmg was made'
+        value: ${{ jobs.build.outputs.built }}
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: app + dmg (${{ inputs.runner }})
+    runs-on: ${{ inputs.runner }}
+    # The caller looks at `built` and tries other machines.
+    continue-on-error: true
+    outputs:
+      built: ${{ steps.done.outputs.built }}
+    env:
+      CARGO_TERM_COLOR: always
+      MACOSX_DEPLOYMENT_TARGET: '11.0'
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show
+      - run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+      # One universal binary (Apple Silicon + Intel).
+      - run: cargo build --release --locked -p ui --target aarch64-apple-darwin --target x86_64-apple-darwin
+      - run: |
+          lipo -create -output ui-universal \
+            target/aarch64-apple-darwin/release/ui target/x86_64-apple-darwin/release/ui
+          lipo -info ui-universal
+      - name: Third-party licenses
+        run: python3 scripts/third-party-licenses.py > THIRD_PARTY_LICENSES.txt
+      - name: Build Sennit.app and the dmg
+        run: packaging/macos/build-app.sh ui-universal "${{ inputs.version }}" dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-${{ inputs.runner }}
+          path: dist/*.dmg
+          if-no-files-found: error
+      - id: done
+        run: echo "built=yes" >> "$GITHUB_OUTPUT"

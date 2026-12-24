@@ -106,44 +106,33 @@ jobs:
             dist/*-setup.exe
             dist/*-windows-x64.zip
 
+  # GitHub is often short of Apple Silicon machines and cancels a job that got none within 15
+  # minutes, which marks the whole release as failed. So an Intel machine builds the universal app,
+  # and the others are only asked when that did not work out.
   macos:
-    name: app + dmg (${{ matrix.runner }})
+    name: macOS
     needs: version
-    # GitHub is often short of Apple Silicon machines and cancels a job that got none within 15
-    # minutes. So several kinds are asked for, one of them Intel. Each builds the same universal
-    # app and the release takes one of them; it is fine when the others fail.
+    uses: ./.github/workflows/release-macos.yml
+    with:
+      runner: macos-26-intel
+      version: ${{ needs.version.outputs.version }}
+
+  macos-fallback:
+    name: macOS, second try
+    needs: [version, macos]
+    if: ${{ !cancelled() && needs.version.result == 'success' && needs.macos.outputs.built != 'yes' }}
     strategy:
       fail-fast: false
       matrix:
-        runner: [macos-26, macos-26-intel, macos-15]
-    continue-on-error: true
-    runs-on: ${{ matrix.runner }}
-    env:
-      MACOSX_DEPLOYMENT_TARGET: '11.0'
-    steps:
-      - uses: actions/checkout@v4
-      - run: rustup show
-      - run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
-      - uses: Swatinem/rust-cache@v2
-      # One universal binary (Apple Silicon + Intel).
-      - run: cargo build --release --locked -p ui --target aarch64-apple-darwin --target x86_64-apple-darwin
-      - run: |
-          lipo -create -output ui-universal \
-            target/aarch64-apple-darwin/release/ui target/x86_64-apple-darwin/release/ui
-          lipo -info ui-universal
-      - name: Third-party licenses
-        run: python3 scripts/third-party-licenses.py > THIRD_PARTY_LICENSES.txt
-      - name: Build Sennit.app and the dmg
-        run: packaging/macos/build-app.sh ui-universal "${{ needs.version.outputs.version }}" dist
-      - uses: actions/upload-artifact@v4
-        with:
-          name: macos-${{ matrix.runner }}
-          path: dist/*.dmg
-          if-no-files-found: error
+        runner: [macos-26, macos-15]
+    uses: ./.github/workflows/release-macos.yml
+    with:
+      runner: ${{ matrix.runner }}
+      version: ${{ needs.version.outputs.version }}
 
   publish:
     name: draft release
-    needs: [version, linux, windows, macos]
+    needs: [version, linux, windows, macos, macos-fallback]
     # Linux and Windows must build; without any dmg the draft is made with a warning.
     if: >-
       ${{ always() && needs.version.result == 'success' && needs.linux.result == 'success'
