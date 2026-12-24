@@ -50,8 +50,17 @@ impl Computer {
 
 /// How Claude starts the server: this program again.
 pub(crate) fn server() -> Option<McpServer> {
+    server_from(std::path::Path::new("/.flatpak-info").exists())
+}
+
+/// How the app itself starts the server, for the quick assistant.
+pub(crate) fn own_server() -> Option<McpServer> {
+    server_from(false)
+}
+
+fn server_from(outside: bool) -> Option<McpServer> {
     let dir = super::data_root().join("computer");
-    let (command, mut args) = if std::path::Path::new("/.flatpak-info").exists() {
+    let (command, mut args) = if outside {
         // Claude runs outside the sandbox, where the program has no path.
         let id = std::env::var("FLATPAK_ID").ok()?;
         let args = ["run", "--command=sennit", &id].map(str::to_owned);
@@ -130,6 +139,8 @@ impl Workbench {
         if let Some(Some(id)) = self.computer.chat.take() {
             if self.assistant.chat == Some(id) {
                 self.assistant.allowed = false;
+                // Nothing of it keeps holding the mouse.
+                self.assistant.pilot.rest();
             }
             if self.runs.get(&id).is_some_and(|r| r.setup.computer) {
                 self.stop_chat(id, cx);

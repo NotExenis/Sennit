@@ -284,6 +284,17 @@ pub const DEFS: &[Def] = &[
             options: &[("right", "Right"), ("left", "Left")],
         },
     },
+    b("assistant_quick", "Chat and agent", "Quick assistant", "The assistant on screen does each step the moment it is thought of, and presses buttons by name instead of by picture. Tasks with files, commands or the web still go to the full agent. Off: everything goes to the full agent, which is slower.", true),
+    Def {
+        key: "assistant_model",
+        category: "Chat and agent",
+        title: "Model of the quick assistant",
+        desc: "Haiku is the fastest, Opus the most careful.",
+        kind: Kind::Choice {
+            default: "sonnet",
+            options: &[("haiku", "Haiku"), ("sonnet", "Sonnet"), ("opus", "Opus"), ("chat", "Same as in the chat")],
+        },
+    },
     b("assistant_listen", "Chat and agent", "Assistant keeps the conversation going", "After you talked to the assistant on screen, it listens again when it has answered. Nothing said for a while ends it.", true),
     b("agent_allow_all", "Chat and agent", "Run commands without asking", "Claude runs any command, and uses the web, without asking. Deleting files and folders is still always asked about, every time. Off: each new kind of command is asked about.", true),
     b("agent_ask_first_command", "Chat and agent", "Ask before an account's first command", "The first time each account wants to run a command on this PC, ask once. After you allow it, that account runs commands without asking (deleting is still asked).", false),

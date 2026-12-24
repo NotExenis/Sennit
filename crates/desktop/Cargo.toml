@@ -20,6 +20,8 @@ global-hotkey = "0.11"
 [target.'cfg(target_os = "linux")'.dependencies]
 ashpd = { version = "0.14.3", default-features = false, features = ["async-io", "global_shortcuts", "remote_desktop", "screencast", "screenshot"] }
 futures-lite = "2"
+# The types of D-Bus answers (already in the tree).
+serde = "1"
 async-io = "2"
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "unstable"] }

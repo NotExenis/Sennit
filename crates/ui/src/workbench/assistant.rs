@@ -4,16 +4,24 @@
 //!
 //! It may use the computer only after the user agreed in the bubble, until it is closed or the
 //! app quits; that is never saved.
+//!
+//! It normally works through `agents::pilot`, which is much quicker than the full agent and hands
+//! over to it when a task needs files, commands or the web.
 use super::{Queued, Status, Workbench};
+use crate::bridge;
+use agents::pilot::Pilot;
 use desktop::hotkey::{Hotkey, HotkeyEvent};
 use gpui_kit::*;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use store::Provider;
 
 /// Whether it was on screen when the app closed, so it comes back.
 const SHOWN: &str = "assistant_shown";
 
-/// Told to Claude in the assistant's chat, besides the user's own instructions.
+/// Holding the shortcut longer than this is talking while it is held; shorter is a press.
+const HELD: Duration = Duration::from_millis(400);
+
+/// Told to the full agent in the assistant's chat, besides the user's own instructions.
 pub(crate) const NOTE: &str =
     "The user talks to you through a small assistant that floats on their \
 screen, near the side edge. They usually speak, so words may be misheard: go by what makes sense. \
@@ -40,6 +48,10 @@ pub(crate) struct Assistant {
     /// A message was sent and its reply is not there yet.
     waiting: bool,
     hotkey: Option<Hotkey>,
+    /// When the shortcut went down, if that started listening.
+    pub pressed: Option<Instant>,
+    /// What it works with. Kept running between requests, so the next one starts at once.
+    pub pilot: Pilot,
     /// The shortcut that works from any program, once there is one.
     pub keys: String,
 }
@@ -84,6 +96,7 @@ impl Workbench {
         if self.assistant.hotkey.is_some() {
             return;
         }
+        super::pointer::follow(self.assistant.pilot.spots(), cx);
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         self.assistant.hotkey = Some(Hotkey::start(move |event| drop(tx.send(event))));
         cx.spawn_in(window, async move |this, cx| {
@@ -94,7 +107,17 @@ impl Workbench {
                         HotkeyEvent::Failed(why) => {
                             eprintln!("no shortcut for the assistant: {why}")
                         }
-                        HotkeyEvent::Pressed => this.talk_to_assistant(window, cx),
+                        HotkeyEvent::Pressed => {
+                            let working = this.assistant_working();
+                            this.talk_to_assistant(window, cx);
+                            this.assistant.pressed = (!working).then(Instant::now);
+                        }
+                        HotkeyEvent::Released => {
+                            let pressed = this.assistant.pressed.take();
+                            if pressed.is_some_and(|p| p.elapsed() >= HELD) {
+                                this.done_speaking(window, cx);
+                            }
+                        }
                     }
                     cx.notify();
                 });
@@ -163,6 +186,7 @@ impl Workbench {
             self.computer_off(cx);
         }
         let old = std::mem::take(&mut self.assistant);
+        old.pilot.rest();
         if let Some(w) = old.window {
             close(w, cx);
         }
@@ -188,7 +212,39 @@ impl Workbench {
             return;
         }
         self.assistant.talking = true;
+        self.ready_assistant();
         self.microphone(true, window, cx);
+    }
+
+    /// The quick way of working is on.
+    pub(crate) fn assistant_is_quick(&self) -> bool {
+        self.settings.bool("assistant_quick")
+    }
+
+    /// The model it works with; `None` is the one the chat has.
+    pub(crate) fn assistant_model(&self) -> Option<String> {
+        Some(self.settings.text("assistant_model")).filter(|m| m != "chat")
+    }
+
+    /// Gets everything going while the user still speaks.
+    fn ready_assistant(&self) {
+        let account = match self.assistant.chat {
+            Some(id) => self.chat_account(id),
+            None => self.assistant_account(),
+        };
+        let row = account.and_then(|id| self.accounts.iter().find(|r| r.account.id == id));
+        let Some(row) = row.filter(|r| r.account.provider == Provider::Claude) else {
+            return;
+        };
+        if self.assistant_is_quick() {
+            let model = self
+                .assistant_model()
+                .or_else(|| self.choice_for(self.assistant.chat, Provider::Claude).model);
+            let about = self.settings.text("agent_instructions");
+            let _guard = bridge::enter();
+            let dir = std::path::Path::new(&row.account.dir);
+            self.assistant.pilot.prepare(dir, model, &about);
+        }
     }
 
     pub(crate) fn allow_assistant(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -228,6 +284,7 @@ impl Workbench {
     /// Starts a new conversation. The old one stays in the chat list.
     pub(crate) fn new_assistant_chat(&mut self, cx: &mut Context<Self>) {
         self.stop_assistant(cx);
+        self.assistant.pilot.rest();
         let a = &mut self.assistant;
         a.chat = None;
         for text in [&mut a.said, &mut a.reply, &mut a.problem] {

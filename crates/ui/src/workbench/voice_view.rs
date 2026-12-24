@@ -14,7 +14,9 @@ use std::time::{Duration, Instant};
 use voice::{model, Recorder, Speech};
 
 /// The assistant takes this much quiet as the end of what was said.
-const PAUSE: Duration = Duration::from_millis(1100);
+const PAUSE: Duration = Duration::from_millis(900);
+/// While the shortcut is held letting go is the end, unless that is never told.
+const PAUSE_HELD: Duration = Duration::from_secs(5);
 /// It stops listening when nobody says anything for this long.
 const NOBODY: Duration = Duration::from_secs(12);
 
@@ -174,6 +176,9 @@ impl Workbench {
         self.voice.turn += 1;
         let turn = self.voice.turn;
         let opening = cx.background_spawn(async { Recorder::start() });
+        // Loading the model takes a moment that would otherwise come after the sentence.
+        cx.background_spawn(async { voice::get_ready(&model::path(&model_dir())) })
+            .detach();
         cx.spawn_in(window, async move |this, cx| {
             let opened = opening.await;
             this.update_in(cx, |this, window, cx| {
@@ -215,7 +220,9 @@ impl Workbench {
                     return false;
                 }
                 let now = recorder.hearing();
-                if now.spoke && now.quiet >= PAUSE {
+                let held = this.voice.assistant && this.assistant.pressed.is_some();
+                let pause = if held { PAUSE_HELD } else { PAUSE };
+                if now.spoke && now.quiet >= pause {
                     this.stop_listening(window, cx);
                     return false;
                 }
@@ -233,7 +240,17 @@ impl Workbench {
         .detach();
     }
 
+    /// The assistant's shortcut was held while speaking and is let go now.
+    pub(crate) fn done_speaking(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.voice.assistant {
+            self.stop_listening(window, cx);
+        }
+    }
+
     fn stop_listening(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(self.voice.mic, Mic::Listening(_)) {
+            return;
+        }
         let Mic::Listening(recorder) = std::mem::replace(&mut self.voice.mic, Mic::Understanding)
         else {
             return;

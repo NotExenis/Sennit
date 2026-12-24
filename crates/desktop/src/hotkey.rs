@@ -18,6 +18,8 @@ pub enum HotkeyEvent {
     /// It will not work, and why.
     Failed(String),
     Pressed,
+    /// Let go again.
+    Released,
 }
 
 /// Dropping it gives the shortcut back.
@@ -42,8 +44,8 @@ impl Hotkey {
                 let going = alive.clone();
                 std::thread::spawn(move || {
                     while going.load(Ordering::Relaxed) {
-                        if everywhere::pressed(Duration::from_millis(500)) {
-                            tell(HotkeyEvent::Pressed);
+                        if let Some(event) = everywhere::next(Duration::from_millis(500)) {
+                            tell(event);
                         }
                     }
                 });
@@ -88,9 +90,12 @@ mod everywhere {
         }
     }
 
-    /// Waits at most `time` for a press.
-    pub fn pressed(time: Duration) -> bool {
-        let event = GlobalHotKeyEvent::receiver().recv_timeout(time);
-        event.is_ok_and(|e| e.state == HotKeyState::Pressed)
+    /// Waits at most `time` for something to happen.
+    pub fn next(time: Duration) -> Option<HotkeyEvent> {
+        let event = GlobalHotKeyEvent::receiver().recv_timeout(time).ok()?;
+        Some(match event.state {
+            HotKeyState::Pressed => HotkeyEvent::Pressed,
+            HotKeyState::Released => HotkeyEvent::Released,
+        })
     }
 }

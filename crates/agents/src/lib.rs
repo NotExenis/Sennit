@@ -10,6 +10,7 @@ pub mod mcp;
 pub mod models;
 pub mod options;
 mod permissions;
+pub mod pilot;
 mod process;
 pub mod transcript;
 

@@ -261,7 +261,7 @@ impl Bubble {
 
     fn bubble(&self, framed: bool, cx: &mut Context<Self>) -> Stateful<Div> {
         let theme = cx.theme().clone();
-        let app = self.app.clone();
+        let (app, moved) = (self.app.clone(), self.app.clone());
         let wb = app.wb.read(cx);
         let a = &wb.assistant;
         let working = wb.assistant_working();
@@ -270,6 +270,7 @@ impl Bubble {
         let level = wb.voice.level().filter(|_| wb.voice.assistant);
         let refused = a.chat.is_some_and(|id| wb.approvals.contains_key(&id));
         let keys = a.keys.clone();
+        let asks = !working && a.pilot.asks();
         let (said, problem) = (a.said.clone(), a.problem.clone());
         let ask = !a.allowed;
         let step = run
@@ -290,7 +291,7 @@ impl Bubble {
         } else if keys.is_empty() {
             "Press the microphone and talk".into()
         } else {
-            format!("Press {keys} and talk")
+            format!("Hold {keys} and talk")
         };
         let busy = working || matches!(&shows, Some(s) if s.busy);
         let color = if working || level.is_some() {
@@ -351,11 +352,20 @@ impl Bubble {
 
         let offer = shows.and_then(|s| s.offer.map(|label| (s.text, label)));
         let mic = if working {
-            Button::new("a-stop")
-                .danger()
-                .icon(Icon::new(IconName::Square))
-                .label("Stop")
-                .on_click(app.on(|wb, _, cx| wb.stop_assistant(cx)))
+            let stop = app.clone();
+            div()
+                // Already when it goes down: the assistant may move the mouse before it is let go.
+                .capture_any_mouse_down(move |_, _, cx| {
+                    stop.act(cx, |wb, _, cx| wb.stop_assistant(cx));
+                })
+                .child(
+                    Button::new("a-stop")
+                        .danger()
+                        .icon(Icon::new(IconName::Square))
+                        .label("Stop")
+                        .on_click(app.on(|wb, _, cx| wb.stop_assistant(cx))),
+                )
+                .into_any_element()
         } else {
             let listening = level.is_some();
             let button = Button::new("a-mic").icon(Icon::new(if listening {
@@ -368,11 +378,18 @@ impl Bubble {
             } else {
                 button.primary().tooltip("Talk")
             };
-            button.on_click(app.on(|wb, w, cx| wb.talk_to_assistant(w, cx)))
+            button
+                .on_click(app.on(|wb, w, cx| wb.talk_to_assistant(w, cx)))
+                .into_any_element()
         };
 
         div()
             .id("bubble")
+            .on_mouse_move(move |_, _, cx| {
+                if working {
+                    moved.wb.read(cx).assistant.pilot.give_way();
+                }
+            })
             .w(px(WIDTH))
             .flex_none()
             .flex()
@@ -392,8 +409,9 @@ impl Bubble {
                 d.child(
                     "Talk to me or type, and I do it with your mouse and keyboard. For that I see \
                      everything on your screens and click and type without asking each time, until \
-                     you close me. Close what I should not see. Text on a page can try to mislead \
-                     me, so stay nearby. A chat that uses the computer now loses it.",
+                     you close me. I do ask before I press something that sends, deletes \
+                     or pays. Close what I should not see. Text on a page can try to mislead me, so \
+                     stay nearby. A chat that uses the computer now loses it.",
                 )
                 .child(
                     div()
@@ -434,6 +452,25 @@ impl Bubble {
                         .max_h(px(if working { 90. } else { 320. }))
                         .overflow_y_scroll()
                         .child(TextView::markdown("a-reply-text", text).selectable(true)),
+                )
+            })
+            .when(asks, |d| {
+                let answer = |id: &'static str, label: &'static str| {
+                    let app = app.clone();
+                    Button::new(id)
+                        .small()
+                        .label(label)
+                        .on_click(app.on(move |wb, w, cx| {
+                            wb.assistant_hush(cx);
+                            wb.ask_assistant(label, w, cx);
+                        }))
+                };
+                d.child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .child(answer("a-yes", "Yes").primary())
+                        .child(answer("a-no", "No").outline()),
                 )
             })
             .when(refused, |d| {

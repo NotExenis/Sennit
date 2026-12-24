@@ -23,6 +23,7 @@ mod context_menu;
 mod docking;
 mod edit_ops;
 mod editor_cmds;
+mod pointer;
 pub(crate) use editor_cmds::{
     DeleteLine, DuplicateLineDown, DuplicateLineUp, FormatDocument, GoToLine, MoveLineDown,
     MoveLineUp, SelectAllMatches, SelectNextMatch, SplitEditor, ToggleComment,

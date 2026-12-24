@@ -209,6 +209,11 @@ impl Desktop for Portal {
         self.keysym(keysym(key), down)
     }
 
+    fn place(&mut self, screen: usize) -> Option<[i32; 4]> {
+        let s = self.screens.get(screen)?;
+        Some([s.x, s.y, s.width, s.height])
+    }
+
     fn type_char(&mut self, c: char) -> Result<()> {
         let sym = keysym(Key::Char(c));
         self.keysym(sym, true)?;

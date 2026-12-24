@@ -7,6 +7,7 @@ fn main() {
         HotkeyEvent::Ready(keys) => println!("ready: {keys}"),
         HotkeyEvent::Failed(why) => println!("failed: {why}"),
         HotkeyEvent::Pressed => println!("pressed"),
+        HotkeyEvent::Released => println!("released"),
     });
     std::thread::sleep(std::time::Duration::from_secs(seconds.unwrap_or(20)));
 }

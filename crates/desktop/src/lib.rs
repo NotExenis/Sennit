@@ -3,8 +3,10 @@
 //! The app starts itself again as a small MCP server (`run_server`) for the CLI to talk to, only
 //! for chats where the user switched this on. It ends with the CLI: closing its input stops
 //! whatever it is doing. Nothing here talks to the network.
+mod apps;
 pub mod hotkey;
 mod keys;
+mod launch;
 #[cfg(target_os = "linux")]
 mod linux;
 mod native;
@@ -44,6 +46,8 @@ trait Desktop {
     fn pointer(&mut self) -> Option<(i32, i32)> {
         None
     }
+    /// Left, top, width and height of a screen on the desktop.
+    fn place(&mut self, screen: usize) -> Option<[i32; 4]>;
 }
 
 #[cfg(target_os = "linux")]

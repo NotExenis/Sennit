@@ -591,7 +591,11 @@ impl Workbench {
         // turns from another account are missing. Otherwise replay a condensed
         // transcript of our own history into a fresh session.
         let cwd = own_dir.unwrap_or_else(|| self.agent_cwd());
-        let resume = if continues_on(&prior, account.id) {
+        let assistant = self.assistant.chat == Some(chat_id);
+        let approved = self.grants.contains_key(&chat_id);
+        // The assistant's quick helper answers without leaving a session, so an older one of the
+        // full agent misses turns. Right after a permission it is the full agent's own.
+        let resume = if continues_on(&prior, account.id) && (!assistant || approved) {
             self.db
                 .get_session(chat_id, account.id, &cwd.to_string_lossy())
                 .ok()
@@ -611,6 +615,13 @@ impl Workbench {
             without_attached_images(&text)
         };
         let turns = turns_of(&prior);
+        let quick = (assistant
+            && !approved
+            && images.is_empty()
+            && !text.starts_with('/')
+            && self.assistant_is_quick()
+            && self.computer_on(chat_id, account.provider))
+        .then(|| (text.clone(), turns.len()));
         // Skills are synced into Claude accounts only; other providers get them inlined.
         let inline_skills = account.provider != Provider::Claude;
         let prompt = if resume.is_some() || turns.is_empty() {
@@ -646,7 +657,15 @@ impl Workbench {
         allowed_tools.extend(computer.iter().map(|s| s.allow_rule()));
         let choice = self.choice_for(Some(chat_id), provider);
         let mut instructions = self.settings.text("agent_instructions");
-        if self.assistant.chat == Some(chat_id) {
+        let quick = quick
+            .zip(super::computer::own_server())
+            .map(|((message, prior), server)| {
+                let about = instructions.clone();
+                let model = self.assistant_model().or_else(|| choice.model.clone());
+                let pilot = self.assistant.pilot.clone();
+                (pilot, message, prior, server, about, model)
+            });
+        if assistant {
             instructions = format!("{instructions}\n\n{}", super::assistant::NOTE);
         }
         let req = RunRequest {
@@ -675,7 +694,19 @@ impl Workbench {
         let task = cx.spawn_in(window, async move |this, cx| {
             let started = {
                 let _guard = bridge::enter();
-                crate::provider::start(provider, req)
+                match quick {
+                    Some((pilot, message, prior, server, about, model)) => {
+                        Ok(pilot.start(agents::pilot::Request {
+                            full: req,
+                            message,
+                            prior,
+                            about,
+                            model,
+                            server,
+                        }))
+                    }
+                    None => crate::provider::start(provider, req),
+                }
             };
             match started {
                 Ok(mut run) => {

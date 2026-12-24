@@ -100,6 +100,11 @@ impl Desktop for Native {
     fn pointer(&mut self) -> Option<(i32, i32)> {
         self.enigo.location().ok()
     }
+
+    fn place(&mut self, screen: usize) -> Option<[i32; 4]> {
+        let p = *self.screens.places().ok()?.get(screen)?;
+        Some([p.x, p.y, p.width as i32, p.height as i32])
+    }
 }
 
 fn enigo_key(key: Key) -> enigo::Key {

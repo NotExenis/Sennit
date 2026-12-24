@@ -33,6 +33,7 @@ async fn run(alive: &AtomicBool, tell: &dyn Fn(HotkeyEvent)) -> Result<()> {
         .and_then(|r| r.response())
         .map_err(unavailable)?;
     let mut presses = portal.receive_activated().await.map_err(unavailable)?;
+    let mut releases = portal.receive_deactivated().await.map_err(unavailable)?;
     let keys = bound.shortcuts().iter().find(|s| s.id() == ID);
     match keys.map(|s| s.trigger_description().trim()) {
         Some(keys) if !keys.is_empty() => tell(HotkeyEvent::Ready(keys.into())),
@@ -41,13 +42,21 @@ async fn run(alive: &AtomicBool, tell: &dyn Fn(HotkeyEvent)) -> Result<()> {
         )),
     }
     while alive.load(Ordering::Relaxed) {
+        let press = async {
+            let id = presses.next().await?.shortcut_id().to_string();
+            Some((id, HotkeyEvent::Pressed))
+        };
+        let release = async {
+            let id = releases.next().await?.shortcut_id().to_string();
+            Some((id, HotkeyEvent::Released))
+        };
         let pause = async {
             async_io::Timer::after(Duration::from_millis(500)).await;
             None
         };
-        if let Some(press) = or(presses.next(), pause).await {
-            if press.shortcut_id() == ID {
-                tell(HotkeyEvent::Pressed);
+        if let Some((id, event)) = or(or(press, release), pause).await {
+            if id == ID {
+                tell(event);
             }
         }
     }

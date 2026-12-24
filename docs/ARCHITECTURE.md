@@ -238,10 +238,29 @@ can move one; the bubble measures itself and resizes its window, so nothing next
 - Window kinds: a layer surface on Wayland (the desktop knows its size without the 20 px shadow
   gpui-component adds, hence the odd margins), `PopUp` elsewhere. GNOME has no layer surfaces: there it is a
   normal window. X11 gives a `PopUp` no keyboard, so the text box is hidden.
-- Listening ends by itself: `voice::Hearing` follows the loudness against that of the room; 1.1 s of quiet
+- Listening ends by itself: `voice::Hearing` follows the loudness against that of the room; 0.9 s of quiet
   after speech sends it, 12 s without speech closes the microphone and ends the conversation. After a reply
   it listens again (`assistant_listen`), never while it works or speaks: it would hear itself.
-- Shortcut (`desktop::hotkey`): the GlobalShortcuts portal on Wayland, which needs an installed desktop entry
+- Quick way of working (`agents::pilot`, setting `assistant_quick`): one CLI is kept running (5 minutes after
+  the last request) with its own short system prompt and no tools. It writes one command per line
+  (`pilot/lines.rs`), and each is done the moment the line is complete, through the app's own
+  `--computer-server` (`pilot/driver.rs`); after at most 8 it gets a new look at the screen. `instant.rs` does
+  "scroll down", "new tab" or "open X" without a model. `agent "..."` hands the task to the full agent, which
+  gets the conversation. For the rest of the app it is a `Run` like any other.
+- Buttons by name (`desktop::apps`, tool `look`): on Linux programs tell their buttons and fields over the
+  accessibility bus (AT-SPI), and a KWin script tells where windows are and which is in front. Pressing works in
+  covered windows and leaves the mouse alone. The name decides what is pressed, not the number. The bus is
+  switched on only while the server runs; a program's first list grows bit by bit, so the first look waits until
+  it is settled. Chromium, Electron and games may tell nothing: then it goes by the picture and uses the mouse. Windows and macOS have
+  no such list yet.
+- Before pressing something called "Send", "Delete", "Buy" and the like (`lines::is_risky`), or Ctrl+Enter, the
+  app itself asks, with Yes and No in the bubble. A yes counts once, for that button only. It goes by names, so it
+  is a safety net and not a guarantee; the prompt tells the model to ask as well.
+- Its own pointer (`workbench/pointer.rs`): a layer window over the screen that lets every click through and
+  shows where it works; `show` only points. Without layer surfaces `show` moves the real mouse there.
+- Moving the mouse over the bubble holds back what would move it (`Pilot::give_way`), so Stop can be reached.
+  Keys go to the window in front, not to the bubble that has the keyboard (`Apps::take_keyboard`, KDE only).
+- Shortcut (`desktop::hotkey`): held, letting go ends the sentence; pressed shortly, silence does. The GlobalShortcuts portal on Wayland, which needs an installed desktop entry
   and lets the user pick the keys; `global-hotkey` elsewhere. `sennit --talk` hands the same request to the
   running app through `launch.rs`.
 - Permission to use the computer is asked in the bubble, kept in memory until it is closed, and moves along
