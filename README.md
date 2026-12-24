@@ -77,7 +77,8 @@ history** across all of them, switching explicitly whenever you like.
   your programs. Press it and talk, or hold Ctrl+Alt+Space in any program while you talk. It does each step as
   soon as it thinks of it, shows with a pointer of its own where it works, and answers in a bubble. Ask it to show
   you how, and it points without clicking. It asks before it presses something that sends, deletes or
-  pays. It only listens when you ask it to. Stop, Escape in the bubble, or the same shortcut ends it at
+  pays. It only listens when you ask it to; a setting lets it listen again after each reply.
+  Settings also has its place on the screen (top middle, left or right) and its Claude model. Stop, Escape in the bubble, or the same shortcut ends it at
   once; on macOS, Windows and X11 moving your mouse does too. You can also type. It asks for permission each time you start Sennit.
   `sennit --talk` does the same as the shortcut. On Linux it presses buttons by name in
   programs that support that, which leaves your mouse free; elsewhere it goes by pictures and uses your mouse. On GNOME (Wayland) it is an ordinary window, as GNOME lets no
@@ -85,9 +86,13 @@ history** across all of them, switching explicitly whenever you like.
 - **Claude can use your computer** (off by default): press the monitor button in a chat, and Claude
   can look at your screens, click and type in any program, for that chat only. A bar shows that it is on, with
   a Stop button. Linux (Wayland and X11), macOS and Windows; only tested on Linux with KDE so far.
-- **Talk to it**: press the microphone, speak, press again. Speech is understood on your computer, after
-  one 415 MB download that it asks about first. Settings has your language, sending right away, and
-  reading replies aloud.
+- **Talk to it**: press the microphone, speak, press again. Speech is understood on your computer, by
+  NVIDIA's Parakeet v3, which knows 25 European languages and finds out itself which one you speak. For
+  Turkish, Chinese, Japanese and Korean, pick the language in Settings and it uses OpenAI's Whisper instead.
+  In our small test in Dutch and English, Parakeet made about a third of the mistakes Whisper did and was
+  3 to 4 times as fast. The model is downloaded once (415 MB, or 190 MB for Whisper), after asking you.
+  Settings also has sending right away and reading replies aloud. Intel and AMD processors need AVX2.
+  Only tested on Linux so far.
 - **Attempts: one task, several accounts**: give the same task to, say, Claude and OpenAI at
   once. Each works in its own copy of your folder (a git worktree, made from the folder as it is,
   unsaved changes included), so they can't get in each other's way or touch your files. When an
@@ -121,11 +126,14 @@ history** across all of them, switching explicitly whenever you like.
 
 - The app makes **no network connections of its own** and has no telemetry. Only the CLIs you
   installed (and `ssh`/`git` when you use those features) touch the network. There are two exceptions: the
-  **speech model**, downloaded once from huggingface.co if you say yes when you first press the microphone, and
+  **speech model**, downloaded once from huggingface.co if you say yes when you first use the microphone
+  (a second one if you pick a language the first does not know) and checked against a built-in hash, and
   an **optional update check** (Settings, off by default): one anonymous request to GitHub for
   the latest *release*, through the system `curl`. It only tells you a newer version exists.
   A release is downloaded and installed only when you press "Check for updates" in Settings, and
   only if its signature and checksum verify.
+- What you say is turned into text on your computer. Recordings stay in memory and are never saved or
+  sent; only the text goes to the AI, like a typed message.
 - It never reads, copies or transmits your login tokens: you sign in through each CLI's own
   flow, and each account lives in its own isolated config folder.
 - Chat history is stored locally in a SQLite file in your user data folder (not encrypted).
@@ -208,16 +216,17 @@ cargo test --workspace
 ```
 
 **Linux**: a Vulkan-capable GPU and driver, and the usual build packages, e.g. on
-Debian/Ubuntu: `build-essential pkg-config clang libxkbcommon-dev libxkbcommon-x11-dev
+Debian/Ubuntu: `build-essential cmake pkg-config clang libxkbcommon-dev libxkbcommon-x11-dev
 libwayland-dev libx11-xcb-dev libxcb1-dev libfontconfig1-dev libvulkan-dev`. Wayland or X11.
 
-**Windows**: Visual Studio Build Tools (MSVC) with the Windows SDK, and Git for Windows.
+**Windows**: Visual Studio Build Tools (MSVC) with the Windows SDK, CMake, and Git for Windows.
 Optional: the OpenSSH client (Windows feature) for remote work.
 
-**macOS**: Xcode command line tools (Metal is used for rendering).
+**macOS**: Xcode command line tools (Metal is used for rendering) and CMake.
 
 Optional runtime tools: the `claude` CLI, `cursor-agent`, `codex` (`npm install -g @openai/codex`), `git` (skill and extension import),
-`ssh`, and `sshfs` (AI on remote folders; Linux/macOS).
+`ssh`, and `sshfs` (AI on remote folders; Linux/macOS). For speech on Linux: `pw-record`, `parecord` or
+`arecord` (microphone), and `espeak-ng` (reading replies aloud).
 
 ## Layout
 
@@ -229,6 +238,9 @@ crates/
   skills/      skill parsing, bundled skills, import, per-account sync
   terminal/    shell in a PTY + VT emulation
   remote/      SSH hosts, remote file operations, sshfs mounts
+  desktop/     screen, mouse and keyboard control for the agent
+  voice/       microphone, speech recognition, reading aloud
+  lsp/         language server client
   extensions/  extension packages, install-time checks, WebAssembly sandbox
 extensions-sdk/   SDK and example for writing extensions
 docs/             architecture, roadmap, extension guide
