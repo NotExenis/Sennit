@@ -100,6 +100,9 @@ history** across all of them, switching explicitly whenever you like.
   files, line counts and test result side by side; "Keep this one" applies that attempt to your
   folder and removes the copies. It says up front how many replies it will use, and you always
   pick the accounts yourself. Needs a local git folder.
+- **Claude asks while it works**: when it wants to delete something, or anything else you have not allowed, it
+  waits and shows you exactly what. Allow it, always allow it, or say no, and the same reply goes on. Deleting
+  is asked every time, whatever else you allowed.
 - **Proof view: which changes matter?** After an agent changed your code, Sennit can take out each
   change alone, in a hidden copy, and run your test command. **Proven** means something fails
   without it, **loose** means nothing notices. For a loose change you choose: let the agent write a

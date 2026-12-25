@@ -78,6 +78,9 @@ impl Workbench {
 
     pub(crate) fn chat_state(&self, id: i64) -> ChatState {
         let run = self.runs.get(&id);
+        if run.is_some_and(|r| !r.questions.is_empty()) {
+            return ChatState::Asking;
+        }
         // One that only waits for background work can have something for the user meanwhile.
         if run.is_some_and(|r| !r.waiting) || self.subs.contains_key(&id) {
             ChatState::Working

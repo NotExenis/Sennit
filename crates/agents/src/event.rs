@@ -1,5 +1,5 @@
 //! Provider-neutral events. The UI only ever sees these.
-use crate::permissions::Denial;
+use crate::permissions::{Denial, Question};
 use std::path::PathBuf;
 
 /// Utilization of one rate-limit window, as a fraction (0.0 to 1.0).
@@ -108,6 +108,11 @@ pub enum AgentEvent {
         is_error: bool,
         change: Option<FileChange>,
     },
+    /// The agent waits for the user's answer to this (`RunInput::answer`). Only with
+    /// `RunRequest::ask`.
+    Asks(Question),
+    /// The question with this id needs no answer any more.
+    AskEnded(String),
     /// Calls the CLI refused because they were not allowed; sent just before `Done`.
     Denied(Vec<Denial>),
     /// A message sent with `RunInput::send` during the run reached the agent (the text is
@@ -176,6 +181,9 @@ pub struct RunRequest {
     /// Tool patterns the agent may use without asking (Claude `--allowedTools`). Rules that
     /// would allow removals are dropped.
     pub allowed_tools: Vec<String>,
+    /// The user can answer questions while the turn runs (`AgentEvent::Asks`). Claude only,
+    /// and only if the installed CLI can.
+    pub ask: bool,
     /// Removal commands the user approved for this turn. Removals of that kind (e.g. `rm`)
     /// are not denied up front in this turn; every other kind still is.
     pub approved_removals: Vec<String>,

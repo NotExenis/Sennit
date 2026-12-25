@@ -333,6 +333,12 @@ pub struct ActiveRun {
     pub granted: Vec<agents::Denial>,
     /// How many of `denied` the user was already asked about.
     pub asked: usize,
+    /// Calls that wait for the user's answer now, oldest first.
+    pub questions: Vec<agents::Question>,
+    /// Since when the oldest of them is on top.
+    pub question_since: Option<std::time::Instant>,
+    /// Calls (by id) the user said no to, so nobody asks about them again after the reply.
+    pub said_no: Vec<String>,
     /// Sends messages into the turn, when the CLI takes them (Claude).
     pub input: Option<agents::RunInput>,
     /// Size of the conversation after the agent's latest step, when the CLI reports it.
@@ -348,6 +354,22 @@ pub struct ActiveRun {
     /// The chat of each subagent this run started, by the CLI's id for it.
     pub subagents: HashMap<String, i64>,
     pub _task: Task<()>,
+}
+
+impl ActiveRun {
+    /// Calls that were refused, or still waited for an answer, when the run was cut off.
+    pub fn never_ran(&self) -> Vec<agents::Denial> {
+        let waiting = self.questions.iter().map(|q| q.call.clone());
+        self.denied.iter().cloned().chain(waiting).collect()
+    }
+
+    /// Refused calls the user has not been asked about, during the reply or after it.
+    pub fn not_asked_yet(&self) -> Vec<agents::Denial> {
+        let new = self.denied[self.asked..].iter();
+        new.filter(|d| !self.said_no.contains(&d.tool_use_id))
+            .cloned()
+            .collect()
+    }
 }
 
 /// A message written while a reply was running, waiting to be sent (or read by the agent).

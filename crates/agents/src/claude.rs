@@ -360,12 +360,21 @@ impl AgentBackend for ClaudeBackend {
         // `=` form: text that starts with a dash is still taken as the value.
         cmd.arg(format!(
             "--append-system-prompt={}",
-            system_prompt(&req.instructions, &appended)
+            system_prompt(asks(&req, &extra), &req.instructions, &appended)
         ));
         // Each is `--flag` or `--flag=value`, so none can swallow what follows.
         cmd.args(&extra);
         // Removals are always asked about, even when every other command is allowed.
-        let denied = crate::permissions::removal_rules_except(&req.approved_removals);
+        let mut denied = crate::permissions::removal_rules_except(&req.approved_removals);
+        if asks(&req, &extra) {
+            let rules = serde_json::json!({ "permissions": { "ask": denied } });
+            cmd.arg("--permission-prompt-tool=stdio");
+            cmd.arg(format!("--settings={rules}"));
+            // Come with it, and want more than a yes or no.
+            denied = ["AskUserQuestion", "EnterPlanMode", "ExitPlanMode"]
+                .map(str::to_owned)
+                .to_vec();
+        }
         if !denied.is_empty() {
             cmd.arg("--disallowedTools").args(denied);
         }
@@ -416,6 +425,17 @@ impl AgentBackend for ClaudeBackend {
 /// with it; without it only a subagent's tools and final answer are reported.
 static FORWARDS_SUBAGENT_TEXT: AtomicBool = AtomicBool::new(false);
 
+/// The installed CLI can ask the app for permission during a turn (see `probe`).
+static CAN_ASK: AtomicBool = AtomicBool::new(false);
+
+/// Whether this turn's permission questions go to the user right away. Not in a chat with a
+/// `--settings` of its own: the CLI uses only one of them, and ours holds the rules that make it
+/// ask before removals.
+fn asks(req: &RunRequest, extra: &[impl AsRef<str>]) -> bool {
+    let own_settings = extra.iter().any(|a| a.as_ref().starts_with("--settings"));
+    req.ask && !own_settings && CAN_ASK.load(Ordering::Relaxed)
+}
+
 /// Finds out what the installed CLI can do (`claude --help`). Call it once at startup.
 pub async fn probe() {
     let mut cmd = Command::new(crate::exe::program("claude"));
@@ -424,8 +444,11 @@ pub async fn probe() {
         .kill_on_drop(true);
     let limit = std::time::Duration::from_secs(20);
     if let Ok(Ok(out)) = tokio::time::timeout(limit, crate::exe::quiet(&mut cmd).output()).await {
-        let has = String::from_utf8_lossy(&out.stdout).contains("--forward-subagent-text");
-        FORWARDS_SUBAGENT_TEXT.store(has, Ordering::Relaxed);
+        let help = String::from_utf8_lossy(&out.stdout);
+        let has = |flag: &str| help.contains(flag);
+        FORWARDS_SUBAGENT_TEXT.store(has("--forward-subagent-text"), Ordering::Relaxed);
+        // `--permission-prompt-tool` itself is not listed, but came before this one.
+        CAN_ASK.store(has("--permission-prompts"), Ordering::Relaxed);
     }
 }
 
@@ -458,8 +481,13 @@ fn replayed_text(v: &Value) -> Option<String> {
 
 /// The extra system prompt: how to handle refusals, then the user's standing instructions, then
 /// what this chat was started with.
-fn system_prompt(instructions: &str, appended: &[&str]) -> String {
-    std::iter::once(crate::permissions::DENIAL_GUIDANCE)
+fn system_prompt(asks: bool, instructions: &str, appended: &[&str]) -> String {
+    let guidance = if asks {
+        crate::permissions::ASKING_GUIDANCE
+    } else {
+        crate::permissions::DENIAL_GUIDANCE
+    };
+    std::iter::once(guidance)
         .chain(std::iter::once(instructions))
         .chain(appended.iter().copied())
         .map(str::trim)
@@ -550,6 +578,14 @@ pub fn parse_line(line: &str) -> Vec<AgentEvent> {
             }
             results
         }
+        Some("control_request") => crate::permissions::parse_question(&v)
+            .map(AgentEvent::Asks)
+            .into_iter()
+            .collect(),
+        Some("control_cancel_request") => str_of(&v["request_id"])
+            .map(AgentEvent::AskEnded)
+            .into_iter()
+            .collect(),
         Some("result") => {
             let mut out = Vec::new();
             let denied = crate::permissions::parse_denials(&v);
@@ -718,6 +754,7 @@ mod tests {
             model: model.map(str::to_owned),
             effort: effort.map(str::to_owned),
             allowed_tools: Vec::new(),
+            ask: false,
             approved_removals: Vec::new(),
             allow_shell: false,
             instructions: String::new(),
@@ -737,10 +774,10 @@ mod tests {
     #[test]
     fn system_prompt_always_explains_refusals() {
         let guidance = crate::permissions::DENIAL_GUIDANCE;
-        assert_eq!(system_prompt("  ", &[]), guidance);
-        let all = system_prompt("Use tabs.", &["Be brief."]);
+        assert_eq!(system_prompt(false, "  ", &[]), guidance);
+        let all = system_prompt(false, "Use tabs.", &["Be brief."]);
         assert!(all.ends_with("\n\nUse tabs.\n\nBe brief."));
-        let both = system_prompt(" Use tabs. ", &[]);
+        let both = system_prompt(false, " Use tabs. ", &[]);
         assert!(both.starts_with(guidance) && both.ends_with("\n\nUse tabs."));
     }
 

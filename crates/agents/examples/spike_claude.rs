@@ -14,6 +14,7 @@ async fn turn(dir: &str, prompt: &str, resume: Option<String>) -> Option<String>
             model: None,
             effort: None,
             allowed_tools: Vec::new(),
+            ask: false,
             approved_removals: Vec::new(),
             allow_shell: false,
             instructions: String::new(),
@@ -31,6 +32,8 @@ async fn turn(dir: &str, prompt: &str, resume: Option<String>) -> Option<String>
             AgentEvent::Done { is_error, .. } => println!("\n[done error={is_error}]"),
             AgentEvent::Error(e) => println!("\n[error] {e}"),
             AgentEvent::Usage(_)
+            | AgentEvent::Asks(_)
+            | AgentEvent::AskEnded(_)
             | AgentEvent::Denied(_)
             | AgentEvent::InputUsed(_)
             | AgentEvent::SubagentStarted { .. }

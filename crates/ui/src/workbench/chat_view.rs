@@ -555,8 +555,87 @@ impl Workbench {
         Some(list.into_any_element())
     }
 
+    /// Asks for the call the agent waits with right now.
+    fn question_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let run = self.run_here()?;
+        let q = run.questions.first()?;
+        let theme = cx.theme().clone();
+        let removal = q.call.is_removal();
+        let first = self.settings.first_command_pending(run.account.id);
+        let answer = |id: &'static str, label: &'static str, choice, cx: &mut Context<Self>| {
+            Button::new(id)
+                .xsmall()
+                .label(label)
+                .on_click(cx.listener(move |this, _, w, cx| this.answer_question(choice, w, cx)))
+        };
+        let mut lines = div().flex().flex_col().gap_0p5();
+        if !q.call.detail.is_empty() {
+            // Whole, or nearly: the user decides by it.
+            let shown: String = q.call.detail.chars().take(800).collect();
+            let more = if q.call.detail.chars().count() > 800 {
+                "…"
+            } else {
+                ""
+            };
+            lines = lines.child(
+                div()
+                    .text_xs()
+                    .font_family(theme.mono_font_family.clone())
+                    .text_color(theme.foreground)
+                    .child(format!("{shown}{more}")),
+            );
+        }
+        let note = |t: String| div().text_xs().text_color(theme.muted_foreground).child(t);
+        if q.protected {
+            lines = lines.child(note("Claude Code asks about this place every time.".into()));
+        }
+        if run.questions.len() > 1 {
+            lines = lines.child(note(format!("{} more after this", run.questions.len() - 1)));
+        }
+        let lasting = !removal && !q.protected;
+        let buttons = div()
+            .flex()
+            .flex_wrap()
+            .gap_1p5()
+            .child(answer("ask-once", "Allow", Approval::Once, cx).primary())
+            .when(lasting && !q.call.lasting_rules().is_empty(), |d| {
+                d.child(answer(
+                    "ask-always",
+                    "Always allow this",
+                    Approval::Always,
+                    cx,
+                ))
+            })
+            .when(lasting, |d| {
+                let label = if first {
+                    "Allow commands for this account"
+                } else {
+                    "Allow everything"
+                };
+                d.child(
+                    answer("ask-all", label, Approval::Everything, cx)
+                        .tooltip("Do this and run any command without asking, from now on. Deleting is still asked every time."),
+                )
+            })
+            .child(answer("ask-no", "No", Approval::Deny, cx).danger());
+        let color = if removal { theme.danger } else { theme.warning };
+        let title = super::chat::question_title(&q.call, &run.account.name, first);
+        Some(
+            banner(title, color)
+                .flex()
+                .flex_col()
+                .gap_1p5()
+                .child(lines)
+                .child(buttons)
+                .into_any_element(),
+        )
+    }
+
     /// Asks what to do with commands the agent was refused.
     fn approval_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if let Some(bar) = self.question_bar(cx) {
+            return Some(bar);
+        }
         let p = self.approvals.get(&self.current?)?;
         let waiting = self.run_here().map(|r| r.waiting);
         // The agent works on something new: ask again once it is done.

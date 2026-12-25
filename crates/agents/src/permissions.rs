@@ -1,15 +1,19 @@
 //! What the agent asked to do but was not allowed to, and the rules that keep removals
 //! behind an explicit question.
 //!
-//! The CLI runs headless, so it cannot ask. It denies what is not allowed and reports the
-//! denials when the turn ends; the app then asks the user and resumes the session with the
-//! answer. Anything that removes files is always denied up front (see `removal_rules`), so
-//! even "allow everything" still asks before a deletion.
-use serde_json::Value;
+//! Usually the CLI asks the app while it works (`Question`) and waits for the user's answer.
+//! Without that (an older CLI, the on-screen assistant, a chat with settings of its own) it
+//! denies what is not allowed and reports the denials when the turn ends; the app then asks
+//! the user and resumes the session with the answer. Anything that removes files is always
+//! asked about or denied (see `removal_rules`), even with "allow everything".
+use serde_json::{json, Value};
 
 /// Told to the agent with every turn, so a refusal makes it look for another way before it
 /// stops and waits for the user.
 pub const DENIAL_GUIDANCE: &str = "When a tool call or command is refused for lack of permission, do not stop at once: first try to reach the same goal another way with the tools you are allowed to use (for example edit a file with the edit tool instead of `sed -i` or a shell redirect, or read it with the read tool instead of `cat`). Only when there is no other way, stop and say in one sentence what you need to be allowed to do. Deleting files is always refused until the user allows it, and a longer command that also deletes something is refused as a whole: leave deletions out of other commands, and do them last, in a command of their own.";
+
+/// The same for a turn in which the user is asked right away.
+pub const ASKING_GUIDANCE: &str = "When a tool call needs permission, the user is asked while you wait, and the call goes on or is refused by their answer. If they say no, do not do the same thing another way: carry on without it, or stop and say in one sentence why you need it. If a call is refused without the user having been asked, first try to reach the goal with the tools you are allowed to use. Deleting files always asks the user: leave deletions out of other commands, and do them last, in a command of their own.";
 
 /// Tools that need no question when the user lets the agent run everything. A shell command can
 /// read and write files anywhere, so the file tools may too; without them the CLI refuses every
@@ -383,27 +387,112 @@ fn removal_rule_patterns() -> Vec<(&'static str, &'static str)> {
     rules
 }
 
+/// A call that waits for the user's answer during a turn. Answer it with `RunInput::answer`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Question {
+    /// The CLI's id for the question.
+    pub id: String,
+    pub call: Denial,
+    /// One of the files the CLI always asks about (`.git`, `.claude`): a lasting rule does not
+    /// stop it asking.
+    pub protected: bool,
+    /// What the tool was called with, which an answer has to give back.
+    pub(crate) input: Value,
+}
+
+/// The user's answer to a `Question`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Answer {
+    /// Do it. `rules` are allowed without asking for the rest of the run.
+    Allow {
+        rules: Vec<String>,
+    },
+    Deny,
+}
+
+/// The question in a `control_request` line, if it is one.
+pub(crate) fn parse_question(v: &Value) -> Option<Question> {
+    let r = &v["request"];
+    if r["subtype"] != "can_use_tool" {
+        return None;
+    }
+    let mut call = parse_call(r, &r["input"])?;
+    if call.detail.is_empty() {
+        call.detail = r["description"].as_str().unwrap_or("").to_owned();
+    }
+    Some(Question {
+        id: v["request_id"].as_str()?.to_owned(),
+        call,
+        protected: r["decision_reason_type"] == "safetyCheck",
+        input: r["input"].clone(),
+    })
+}
+
+/// The stdin line that answers `q`.
+pub(crate) fn answer_line(q: &Question, answer: &Answer) -> String {
+    let response = match answer {
+        Answer::Deny => json!({
+            "behavior": "deny",
+            "message": "The user said no to this. Do not do it another way.",
+        }),
+        Answer::Allow { rules } => {
+            let mut r = json!({ "behavior": "allow", "updatedInput": q.input });
+            if !rules.is_empty() {
+                let rules: Vec<Value> = rules.iter().map(|r| rule_parts(r)).collect();
+                r["updatedPermissions"] = json!([{
+                    "type": "addRules",
+                    "behavior": "allow",
+                    "destination": "session",
+                    "rules": rules,
+                }]);
+            }
+            r
+        }
+    };
+    let line = json!({
+        "type": "control_response",
+        "response": { "subtype": "success", "request_id": q.id, "response": response },
+    });
+    format!("{line}\n")
+}
+
+/// `Bash(npm test:*)` as the CLI wants it in an answer: the tool and what is in the brackets.
+fn rule_parts(rule: &str) -> Value {
+    match rule.split_once('(') {
+        Some((tool, rest)) => {
+            let content = rest.strip_suffix(')').unwrap_or(rest);
+            json!({ "toolName": tool, "ruleContent": content })
+        }
+        None => json!({ "toolName": rule }),
+    }
+}
+
+fn parse_call(v: &Value, input: &Value) -> Option<Denial> {
+    let detail = [
+        "command",
+        "url",
+        "file_path",
+        "notebook_path",
+        "path",
+        "query",
+    ]
+    .iter()
+    .find_map(|k| input[*k].as_str())
+    .unwrap_or("");
+    Some(Denial {
+        tool: v["tool_name"].as_str()?.to_owned(),
+        detail: detail.to_owned(),
+        tool_use_id: v["tool_use_id"].as_str().unwrap_or("").to_owned(),
+    })
+}
+
 /// The denials listed in a `result` line of the CLI's stream.
 pub(crate) fn parse_denials(result: &Value) -> Vec<Denial> {
     result["permission_denials"]
         .as_array()
         .into_iter()
         .flatten()
-        .filter_map(|d| {
-            let tool = d["tool_name"].as_str()?.to_owned();
-            let input = &d["tool_input"];
-            let detail = ["command", "url", "file_path", "path", "query"]
-                .iter()
-                .find_map(|k| input[*k].as_str())
-                .unwrap_or("")
-                .to_owned();
-            let tool_use_id = d["tool_use_id"].as_str().unwrap_or("").to_owned();
-            Some(Denial {
-                tool,
-                detail,
-                tool_use_id,
-            })
-        })
+        .filter_map(|d| parse_call(d, &d["tool_input"]))
         .collect()
 }
 
@@ -417,6 +506,34 @@ mod tests {
             detail: c.into(),
             tool_use_id: String::new(),
         }
+    }
+
+    #[test]
+    fn a_question_is_answered_with_its_own_input() {
+        let line: Value = serde_json::from_str(
+            r#"{"type":"control_request","request_id":"r1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"rm a","description":"x"},"decision_reason_type":"rule","tool_use_id":"t1"}}"#,
+        )
+        .unwrap();
+        let q = parse_question(&line).unwrap();
+        assert!(q.call.is_removal() && !q.protected);
+        assert_eq!(q.call.tool_use_id, "t1");
+
+        let rules = vec!["Bash(npm test:*)".into(), "mcp__unreal".into()];
+        let yes = answer_line(&q, &Answer::Allow { rules });
+        assert!(yes.ends_with('\n') && yes.trim_end().lines().count() == 1);
+        let v: Value = serde_json::from_str(&yes).unwrap();
+        assert_eq!(v["response"]["request_id"], "r1");
+        let r = &v["response"]["response"];
+        assert_eq!(r["updatedInput"]["command"], "rm a");
+        assert_eq!(
+            r["updatedPermissions"][0]["rules"],
+            json!([{"toolName": "Bash", "ruleContent": "npm test:*"}, {"toolName": "mcp__unreal"}])
+        );
+        let no: Value = serde_json::from_str(&answer_line(&q, &Answer::Deny)).unwrap();
+        assert_eq!(no["response"]["response"]["behavior"], "deny");
+
+        let other = json!({"request_id": "r2", "request": {"subtype": "hook_callback"}});
+        assert_eq!(parse_question(&other), None);
     }
 
     #[test]

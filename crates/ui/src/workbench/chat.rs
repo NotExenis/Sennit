@@ -684,6 +684,8 @@ impl Workbench {
             cwd: Some(cwd.clone()),
             allow_edits: self.allow_edits,
             allowed_tools,
+            // The assistant on screen shows only short texts and asks after the reply.
+            ask: !assistant,
             approved_removals: grants.removals,
             allow_shell: self.settings.bool("cursor_shell"),
             instructions,
@@ -761,6 +763,9 @@ impl Workbench {
                 denied: Vec::new(),
                 granted: grants.calls,
                 asked: 0,
+                questions: Vec::new(),
+                question_since: None,
+                said_no: Vec::new(),
                 input: None,
                 context_tokens: None,
                 steered: Vec::new(),
@@ -774,6 +779,100 @@ impl Workbench {
         self.refresh_chats(cx);
         if self.current == Some(chat_id) {
             self.scroll_chat_to_end(window);
+        }
+        cx.notify();
+    }
+
+    /// Saves what the user allowed from now on. Returns the rules for it.
+    fn remember_choice(
+        &mut self,
+        choice: Approval,
+        calls: &[agents::Denial],
+        account_id: i64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<String> {
+        let mut rules: Vec<String> = calls
+            .iter()
+            .flat_map(|d| lasting_rules_for(choice, d))
+            .collect();
+        if choice == Approval::Everything {
+            self.settings.set(&self.db, "agent_allow_all", "on");
+            self.settings.allow_commands_for(&self.db, account_id);
+            if calls.iter().any(|d| d.is_edit()) {
+                self.settings.set(&self.db, "allow_edits", "on");
+            }
+            rules.extend(calls.iter().filter_map(|d| d.everything_rule()));
+        }
+        for rule in &rules {
+            let _ = self.settings.add_tool(rule);
+        }
+        self.settings.save_tools(&self.db);
+        self.apply_settings(window, cx);
+        if choice == Approval::Everything {
+            rules.extend(agents::free_tools(self.allow_edits));
+        }
+        rules
+    }
+
+    /// The user's answer to the question the agent of the chat on screen waits for. "Always" and
+    /// "everything" also count for the rest of this reply.
+    pub(crate) fn answer_question(
+        &mut self,
+        choice: Approval,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(chat_id) = self.current else {
+            return;
+        };
+        let Some(run) = self.runs.get_mut(&chat_id) else {
+            return;
+        };
+        // A double click on the question before must not answer this one unread.
+        let unread = run.question_since.is_some_and(|t| t.elapsed() < UNREAD);
+        if run.questions.is_empty() || unread {
+            return;
+        }
+        let q = run.questions.remove(0);
+        run.question_since = Some(std::time::Instant::now());
+        let (account, input) = (run.account.clone(), run.input.clone());
+        if choice == Approval::Deny && !q.call.tool_use_id.is_empty() {
+            run.said_no.push(q.call.tool_use_id.clone());
+        }
+        let answer = if choice == Approval::Deny {
+            agents::Answer::Deny
+        } else {
+            let calls = std::slice::from_ref(&q.call);
+            let rules = self.remember_choice(choice, calls, account.id, window, cx);
+            agents::Answer::Allow { rules }
+        };
+        let mut sent = input.as_ref().is_some_and(|i| i.answer(&q, &answer));
+        // What was asked at the same moment and is covered by "everything" too.
+        if choice == Approval::Everything {
+            let setup = self.run_setup(chat_id, &account);
+            if let (Some(run), Some(input)) = (self.runs.get_mut(&chat_id), &input) {
+                let covered = |q: &agents::Question| {
+                    !q.protected && q.call.is_shell() && !q.call.is_removal()
+                };
+                let (now, later) = std::mem::take(&mut run.questions)
+                    .into_iter()
+                    .partition(covered);
+                run.questions = later;
+                let now: Vec<agents::Question> = now;
+                for q in &now {
+                    sent &= input.answer(q, &agents::Answer::Allow { rules: Vec::new() });
+                }
+                run.setup = setup;
+            }
+        } else if choice == Approval::Always {
+            let setup = self.run_setup(chat_id, &account);
+            if let Some(run) = self.runs.get_mut(&chat_id) {
+                run.setup = setup;
+            }
+        }
+        if !sent {
+            self.chat_notice(chat_id, "The reply was already over.".into());
         }
         cx.notify();
     }
@@ -802,29 +901,11 @@ impl Workbench {
         }
         let mut rules = Vec::new();
         for d in &p.denials {
-            let lasting = match choice {
-                Approval::Always if !d.is_removal() => d.lasting_rules(),
-                _ => Vec::new(),
-            };
-            if lasting.is_empty() {
+            if lasting_rules_for(choice, d).is_empty() {
                 rules.push(d.once_rule());
             }
-            for rule in lasting {
-                let _ = self.settings.add_tool(&rule);
-            }
         }
-        if choice == Approval::Everything {
-            self.settings.set(&self.db, "agent_allow_all", "on");
-            self.settings.allow_commands_for(&self.db, p.account.id);
-            if p.denials.iter().any(|d| d.is_edit()) {
-                self.settings.set(&self.db, "allow_edits", "on");
-            }
-            for rule in p.denials.iter().filter_map(|d| d.everything_rule()) {
-                let _ = self.settings.add_tool(&rule);
-            }
-        }
-        self.settings.save_tools(&self.db);
-        self.apply_settings(window, cx);
+        self.remember_choice(choice, &p.denials, p.account.id, window, cx);
         if p.worked_around && choice != Approval::Once {
             // Already done another way: only remember the answer for next time.
             self.send_next_queued(chat_id, window, cx);
@@ -876,7 +957,7 @@ impl Workbench {
         };
         self.end_subagents(chat_id, cx);
         self.requeue_unread(run.steered.clone());
-        self.save_tools(chat_id, &run.tools, &[]);
+        self.save_tools(chat_id, &run.tools, &run.never_ran());
         let id = run.account.id;
         let cwd = run.cwd.to_string_lossy();
         let stored = self.db.get_session(chat_id, id, &cwd).ok().flatten();
@@ -1007,6 +1088,7 @@ impl Workbench {
             AgentEvent::TurnDone { text, session_id } => {
                 run.waiting = true;
                 let refused = run.denied[run.asked..].to_vec();
+                let unasked = run.not_asked_yet();
                 run.asked = run.denied.len();
                 let buf = std::mem::take(&mut run.buf);
                 let content = if buf.trim().is_empty() { text } else { buf };
@@ -1022,7 +1104,7 @@ impl Workbench {
                 if !content.trim().is_empty() {
                     self.save_assistant(chat_id, &account, &content, cx);
                 }
-                self.ask_about_refused(chat_id, &account, &refused, &granted, &tools);
+                self.ask_about_refused(chat_id, &account, &unasked, &granted, &tools);
                 if let Some(sid) = session_id {
                     let cwd = cwd.to_string_lossy();
                     let _ = self.db.set_session(chat_id, account.id, &sid, &cwd);
@@ -1065,6 +1147,19 @@ impl Workbench {
                 if let Some(change) = change {
                     self.apply_change(chat_id, change, window, cx);
                 }
+            }
+            AgentEvent::Asks(q) => {
+                if run.questions.is_empty() {
+                    run.question_since = Some(std::time::Instant::now());
+                }
+                run.questions.push(q);
+                if !shown {
+                    self.chat_notice(chat_id, "Claude waits for your OK.".into());
+                }
+            }
+            AgentEvent::AskEnded(id) => {
+                run.questions.retain(|q| q.id != id);
+                run.question_since = Some(std::time::Instant::now());
             }
             AgentEvent::Denied(list) => {
                 for d in list {
@@ -1160,7 +1255,7 @@ impl Workbench {
                         let cwd = run.cwd.to_string_lossy();
                         let _ = self.db.set_session(chat_id, run.account.id, &sid, &cwd);
                         self.record_session_use(chat_id, &run);
-                        let refused = &run.denied[run.asked..];
+                        let refused = &run.not_asked_yet();
                         self.ask_about_refused(
                             chat_id,
                             &run.account,
@@ -1180,8 +1275,8 @@ impl Workbench {
                 if let Some(run) = self.runs.remove(&chat_id) {
                     self.end_subagents(chat_id, cx);
                     self.record_session_use(chat_id, &run);
-                    self.requeue_unread(run.steered);
-                    self.save_tools(chat_id, &run.tools, &[]);
+                    self.requeue_unread(run.steered.clone());
+                    self.save_tools(chat_id, &run.tools, &run.never_ran());
                     self.save_partial(chat_id, &run.account, &run.buf, cx);
                 }
                 if !shown {
@@ -1563,6 +1658,40 @@ pub(crate) fn refused_again(denied: &[agents::Denial], granted: &[agents::Denial
             .all(|d| !d.detail.is_empty() && granted.iter().any(|g| d.repeats(g)))
 }
 
+/// How long a question must have been on screen before it can be answered.
+const UNREAD: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// The rules that allow a call from now on, if that is what the user chose and it can be.
+fn lasting_rules_for(choice: Approval, d: &agents::Denial) -> Vec<String> {
+    match choice {
+        Approval::Always if !d.is_removal() => d.lasting_rules(),
+        _ => Vec::new(),
+    }
+}
+
+/// What the bar says about a call the agent waits with.
+pub(crate) fn question_title(call: &agents::Denial, account: &str, first_command: bool) -> String {
+    if call.is_removal() {
+        "Claude wants to delete something. Allow it?".into()
+    } else if first_command && call.is_shell() {
+        format!("First command from “{account}” on this PC. Allow it?")
+    } else if call.is_shell() {
+        "Claude wants to run this. Allow it?".into()
+    } else if call.is_edit() {
+        "Claude wants to change this file. Allow it?".into()
+    } else {
+        format!("Claude wants to use {}. Allow it?", tool_words(&call.tool))
+    }
+}
+
+/// `mcp__unreal__list_assets` -> `list_assets (unreal)`.
+fn tool_words(tool: &str) -> String {
+    match tool.strip_prefix("mcp__").and_then(|t| t.split_once("__")) {
+        Some((server, name)) => format!("{name} ({server})"),
+        None => tool.to_string(),
+    }
+}
+
 /// What the bar above the composer says about refused calls. That the agent went on does not
 /// mean it reached the same goal, so it does not say so.
 pub(crate) fn refused_title(p: &super::PendingApproval, first_command: bool) -> String {
@@ -1689,6 +1818,20 @@ mod tests {
             detail: detail.into(),
             tool_use_id: id.into(),
         }
+    }
+
+    #[core::prelude::v1::test]
+    fn a_question_says_what_kind_of_call_waits() {
+        let call = |tool: &str, detail: &str| agents::Denial {
+            tool: tool.into(),
+            detail: detail.into(),
+            tool_use_id: String::new(),
+        };
+        let title = |c: &agents::Denial, first| question_title(c, "Work", first);
+        assert!(title(&call("Bash", "make && rm a"), true).contains("delete"));
+        assert!(title(&call("Bash", "make"), true).contains("“Work”"));
+        assert!(title(&call("Write", "/a"), true).contains("change this file"));
+        assert!(title(&call("mcp__unreal__list", ""), false).contains("list (unreal)"));
     }
 
     #[core::prelude::v1::test]

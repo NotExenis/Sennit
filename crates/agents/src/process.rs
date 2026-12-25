@@ -1,6 +1,6 @@
 //! Shared plumbing for CLI adapters: spawn, feed the prompt over stdin, parse
 //! stdout line by line into events.
-use crate::backend::{Run, RunInput};
+use crate::backend::{Input, Run, RunInput};
 use crate::event::AgentEvent;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::process::Stdio;
@@ -190,7 +190,7 @@ impl Steering {
     }
 }
 
-async fn recv_opt(rx: &mut Option<mpsc::UnboundedReceiver<String>>) -> Option<String> {
+async fn recv_opt(rx: &mut Option<mpsc::UnboundedReceiver<Input>>) -> Option<Input> {
     match rx {
         Some(rx) => rx.recv().await,
         None => None,
@@ -231,7 +231,7 @@ fn spawn_inner(
     name: &'static str,
     prompt: impl FnOnce() -> String + Send + 'static,
     mut parse: impl FnMut(&str) -> Vec<AgentEvent> + Send + 'static,
-    steer: Option<(mpsc::UnboundedReceiver<String>, Encode)>,
+    steer: Option<(mpsc::UnboundedReceiver<Input>, Encode)>,
 ) -> std::io::Result<Run> {
     crate::exe::quiet(&mut cmd);
     let mut child = cmd
@@ -324,12 +324,15 @@ fn spawn_inner(
                         }
                         msg = recv_opt(&mut input), if input.is_some() && stdin.is_some() => {
                             match (msg, stdin.as_mut(), encode) {
-                                (Some(text), Some(s), Some(encode)) => {
-                                    let line = encode(&text);
+                                (Some(sent), Some(s), Some(encode)) => {
+                                    let (line, text) = match sent {
+                                        Input::Message(text) => (encode(&text), Some(text)),
+                                        Input::Answer(line) => (line, None),
+                                    };
                                     if s.write_all(line.as_bytes()).await.is_ok()
                                         && s.flush().await.is_ok()
                                     {
-                                        steering.pending.push_back(text);
+                                        steering.pending.extend(text);
                                     }
                                 }
                                 _ => input = None,

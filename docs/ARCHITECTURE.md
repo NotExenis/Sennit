@@ -185,9 +185,23 @@ and a reply (just the mark if nothing was written), so the next message resumes 
 session stopped before its first step is not kept, because the CLI cannot resume it. Errors are stored
 in the chat as notes, so one that happened in the background can still be read.
 
+### Questions during a reply
+
+Claude asks while it works (`agents::permissions`, `RunRequest::ask`). It runs with `--permission-prompt-tool=stdio`, so a
+call that needs permission arrives as a `control_request` (`AgentEvent::Asks`) and the CLI waits, without a time limit, for the
+`control_response` that `RunInput::answer` writes. Several can wait at once, also from subagents. They are kept in
+`ActiveRun::questions`; the oldest is shown above the composer (`question_bar`, `answer_question`).
+
+- Removals are `ask` rules in `--settings` instead of `--disallowedTools`; these win over everything that is allowed. The CLI
+  uses only one `--settings`, so a chat started with its own would lose them: such a chat uses the older way below.
+- "Always" and "everything" are saved, and sent along as session rules so the same reply does not ask again.
+- A question ignores answers for its first half second, so a double click does not answer the next one unread.
+- `AskUserQuestion` and the plan tools come with the flag and need more than yes or no, so they are switched off.
+- `claude::probe` looks for `--permission-prompts` in `claude --help`; older CLIs use the older way, as does the assistant on screen.
+
 ### Permissions and refused calls
 
-The CLI runs headless, so it cannot ask (Claude only; `agents::permissions`). What is not allowed is refused,
+Where Claude cannot ask during the reply (see above), what is not allowed is refused,
 the agent is told to look for another way, and the `result` lists the refusals. The app then shows them in a bar
 above the composer; allowing one resumes the session in a new run with the extra rules (`Grants`).
 

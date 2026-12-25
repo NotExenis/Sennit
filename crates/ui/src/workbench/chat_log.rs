@@ -83,7 +83,9 @@ impl Render for ChatLog {
                     .iter()
                     .map(|t| (t.summary.clone(), t.ok, t.at))
                     .collect(),
-                idle: if r.waiting {
+                idle: if !r.questions.is_empty() {
+                    "Waiting for your answer below".into()
+                } else if r.waiting {
                     super::subagents::waiting_text(wb.working_subagents(wb.current), &r.commands)
                 } else {
                     "Thinking…".into()
@@ -352,6 +354,7 @@ impl Workbench {
             }
             (
                 run.waiting,
+                run.questions.is_empty(),
                 self.working_subagents(self.current),
                 &run.commands,
             )

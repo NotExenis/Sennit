@@ -17,6 +17,7 @@ async fn streams_a_reply_and_resumes() {
         model: None,
         effort: None,
         allowed_tools: Vec::new(),
+        ask: false,
         approved_removals: Vec::new(),
         allow_shell: false,
         instructions: String::new(),
