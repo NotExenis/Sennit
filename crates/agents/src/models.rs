@@ -25,6 +25,7 @@ pub const CLAUDE_MODELS: &[(&str, &str)] = &[
     ("claude-opus-4-7", "Opus 4.7"),
     ("claude-opus-4-6", "Opus 4.6"),
     ("claude-opus-4-5-20251101", "Opus 4.5 (retires Jan 2027)"),
+    ("claude-sonnet-5-6", "Sonnet 5.6"),
     ("claude-sonnet-5-5", "Sonnet 5.5"),
     ("claude-sonnet-5", "Sonnet 5"),
     ("claude-sonnet-4-6", "Sonnet 4.6"),

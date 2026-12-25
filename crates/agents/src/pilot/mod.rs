@@ -766,7 +766,7 @@ impl Cli {
         {
             cmd.arg(format!("--model={m}"));
         }
-        cmd.env("CLAUDE_CONFIG_DIR", &setup.config_dir)
+        crate::claude::as_account(&mut cmd, &setup.config_dir)
             // Outside any project, so nothing of one is read.
             .current_dir(std::env::temp_dir())
             .stdin(Stdio::piped())
