@@ -9,7 +9,7 @@ use agents::Hunk;
 use std::fs::File;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 /// Something the agent changed that can be taken out alone.
@@ -89,7 +89,10 @@ pub fn run(
     for (i, plan) in todo {
         report(i, Mark::Checking);
         plan.take_out()?;
-        let r = attempts::run_check_until(&run_in, &job.command, limit, stop);
+        let check = || attempts::run_check_until(&run_in, &job.command, limit, stop);
+        let r = check();
+        // Some tests fail now and then: only a second failure in a row counts.
+        let now_and_then = !r.ok && !r.cut_short && check().ok;
         plan.put_back()?;
         if stop.load(Ordering::Relaxed) {
             return Ok(());
@@ -100,8 +103,13 @@ pub fn run(
                 Mark::Loose
             } else if r.cut_short {
                 Mark::Unknown("The check did not finish without it.".into())
+            } else if now_and_then {
+                Mark::Unknown(format!(
+                    "The check failed without it once and then passed:\n{}",
+                    reason(&r.output)
+                ))
             } else {
-                Mark::Proven(last_lines(&r.output, REASON_LINES))
+                Mark::Proven(reason(&r.output))
             },
         );
     }
@@ -266,6 +274,25 @@ fn in_rust_tests(text: &str, without: &str) -> bool {
     first.is_some_and(|i| i >= tests)
 }
 
+/// The lines of a failed check that say what failed, or its last ones if none seem to.
+fn reason(output: &str) -> String {
+    let telling: Vec<&str> = output
+        .lines()
+        .filter(|l| {
+            let l = l.to_lowercase();
+            ["fail", "error", "panicked"].iter().any(|w| l.contains(w))
+                // A passing test about errors, and totals of zero.
+                && !l.ends_with("ok") && !l.contains(" 0 fail")
+        })
+        .take(REASON_LINES)
+        .collect();
+    if telling.is_empty() {
+        last_lines(output, REASON_LINES)
+    } else {
+        telling.join("\n")
+    }
+}
+
 fn last_lines(text: &str, n: usize) -> String {
     let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
     lines[lines.len().saturating_sub(n)..].join("\n")
@@ -303,17 +330,22 @@ struct Copy {
 
 impl Copy {
     fn make(data: &Path, root: &Path, commit: &str) -> Result<Self, String> {
-        static N: AtomicU64 = AtomicU64::new(0);
-        let n = N.fetch_add(1, Ordering::Relaxed);
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos());
-        let dir = data
-            .join("proof")
-            .join(format!("{}-{n}-{nanos}", std::process::id()));
-        let failed = |e: std::io::Error| format!("{}: {e}", dir.display());
-        std::fs::create_dir_all(data.join("proof")).map_err(failed)?;
-        let mut lock = File::create(dir.with_extension("lock")).map_err(failed)?;
+        let all = data.join("proof");
+        let failed = |e: std::io::Error| format!("{}: {e}", all.display());
+        std::fs::create_dir_all(&all).map_err(failed)?;
+        // Short names: build tools put many paths inside the copy into one variable, and
+        // systems limit how long that can get.
+        let mut n = 1;
+        let (dir, mut lock) = loop {
+            let dir = all.join(n.to_string());
+            match File::create_new(dir.with_extension("lock")) {
+                Ok(lock) if !dir.exists() => break (dir, lock),
+                Ok(_) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(failed(e)),
+            }
+            n += 1;
+        };
         lock.try_lock().map_err(|e| failed(e.into()))?;
         lock.write_all(root.to_string_lossy().as_bytes())
             .map_err(failed)?;
@@ -494,6 +526,77 @@ mod tests {
         let _ = std::fs::remove_dir_all(d);
     }
 
+    /// The parts of what changed in `repo` since `base`, as git tells it.
+    fn parts_since(repo: &Path, base: &str) -> Vec<Part> {
+        let out = Command::new("git")
+            .args(["diff", "--no-color", "--no-ext-diff", "--no-renames", base])
+            .current_dir(repo)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "no such commit: {base}");
+        let mut parts: Vec<Part> = Vec::new();
+        let (mut created, mut in_hunk, mut path) = (false, false, PathBuf::new());
+        for l in String::from_utf8_lossy(&out.stdout).lines() {
+            if l.starts_with("diff --git ") {
+                (created, in_hunk) = (false, false);
+            } else if in_hunk && l.starts_with([' ', '+', '-']) {
+                if let Some(Part { hunk: Some(h), .. }) = parts.last_mut() {
+                    h.lines.push(l.into());
+                }
+            } else if l.starts_with("new file") {
+                created = true;
+            } else if let Some(name) = l.strip_prefix("+++ b/") {
+                path = repo.join(name);
+            } else if l.starts_with("@@") {
+                in_hunk = true;
+                parts.push(Part {
+                    path: path.clone(),
+                    hunk: (!created).then(|| hunk(&[])),
+                });
+            }
+        }
+        parts
+    }
+
+    /// Tries it on a real project and prints the marks, for example on this one:
+    /// `SENNIT_PROOF_REPO=$PWD SENNIT_PROOF_BASE=HEAD~1 SENNIT_PROOF_CHECK="cargo test -p agents"
+    /// cargo test -p ui a_real_project -- --ignored --nocapture`
+    #[core::prelude::v1::test]
+    #[ignore = "needs a project; builds and checks it once per change"]
+    fn a_real_project() {
+        let var = |name: &str| std::env::var(name).unwrap_or_else(|_| panic!("set {name}"));
+        let repo = PathBuf::from(var("SENNIT_PROOF_REPO"));
+        let parts = parts_since(&repo, &var("SENNIT_PROOF_BASE"));
+        let data = std::env::temp_dir().join(format!("sennit-test-real-{}", std::process::id()));
+        let before = worktrees(&repo);
+        let job = Job {
+            data: data.clone(),
+            folder: repo.clone(),
+            command: var("SENNIT_PROOF_CHECK"),
+            parts,
+        };
+        let begun = Instant::now();
+        let mut marks = vec![Mark::Waiting; job.parts.len()];
+        let r = run(&job, &AtomicBool::new(false), |i, m| {
+            if m != Mark::Checking {
+                let p = &job.parts[i];
+                let changed = p.hunk.iter().flat_map(|h| &h.lines);
+                let first = changed.clone().find(|l| l.len() > 1 && !l.starts_with(' '));
+                println!(
+                    "{:>4}s  {}\n       {}\n       {m:?}",
+                    begun.elapsed().as_secs(),
+                    p.path.strip_prefix(&repo).unwrap_or(&p.path).display(),
+                    first.map_or("(new file)", String::as_str)
+                );
+            }
+            marks[i] = m;
+        });
+        r.unwrap();
+        assert!(!marks.contains(&Mark::Waiting) && !marks.contains(&Mark::Checking));
+        assert_eq!(worktrees(&repo), before);
+        let _ = std::fs::remove_dir_all(data);
+    }
+
     /// Cargo decides by file times what to build again, so edits in quick succession count.
     #[core::prelude::v1::test]
     #[ignore = "builds a small crate with cargo: cargo test -p ui proof:: -- --ignored"]
@@ -594,7 +697,14 @@ mod tests {
         drop(crashed.lock.take());
         let gone = crashed.dir.clone();
         std::mem::forget(crashed);
-        clean_up(&data);
+        // A program another test starts at this moment holds a copy of the lock until it runs.
+        for _ in 0..100 {
+            clean_up(&data);
+            if !gone.exists() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
         assert!(!gone.exists() && !gone.with_extension("lock").exists());
         assert!(used.dir.join("a.txt").exists());
         drop(used);
@@ -626,6 +736,38 @@ mod tests {
         assert!(in_rust_tests(text, &text.replace("    fn t() {}\n", "")));
         assert!(in_rust_tests(text, "fn a() {}\nfn b() {}\n"));
         assert!(!in_rust_tests(text, &text.replace("fn b() {}\n", "")));
+    }
+
+    #[cfg(unix)]
+    #[core::prelude::v1::test]
+    fn a_check_that_fails_now_and_then_proves_nothing() {
+        let (d, repo) = project("flaky", &[("a.sh", "one\n")]);
+        // Fails once while the part is out, then passes.
+        let command = "grep -q one a.sh || test -f seen || { touch seen; false; }";
+        let job = Job {
+            data: d.join("data"),
+            folder: repo.clone(),
+            command: command.into(),
+            parts: vec![part(repo.join("a.sh"), &["+one"])],
+        };
+        let (r, m) = marks(&job, &AtomicBool::new(false));
+        r.unwrap();
+        assert!(
+            matches!(&m[0], Mark::Unknown(w) if w.contains("once")),
+            "{m:?}"
+        );
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[core::prelude::v1::test]
+    fn the_reason_names_what_failed() {
+        let cargo = "test errors_are_shown ... ok\ntest adds ... FAILED\n\
+                     test result: FAILED. 1 passed; 1 failed\n     Running a\n     Running b";
+        assert_eq!(
+            reason(cargo),
+            "test adds ... FAILED\ntest result: FAILED. 1 passed; 1 failed"
+        );
+        assert_eq!(reason("one\ntwo"), "one\ntwo");
     }
 
     #[core::prelude::v1::test]

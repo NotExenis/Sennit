@@ -104,7 +104,7 @@ if that fails there are no marks. Then each part (a hunk the agent's CLI reporte
 file) is taken out alone, the check runs, and the part is put back. One copy is used for all, so
 builds stay incremental.
 
-- **Proven**: the check fails without it. **Loose**: it passes. **Not checked**: tests themselves,
+- **Proven**: the check fails without it, twice in a row (some tests fail now and then). **Loose**: it passes. **Not checked**: tests themselves,
   text files, comments, files git ignores, parts that no longer fit, and checks that hang.
 - A loose part is never removed by itself: it may be needed without the check noticing. Marks hold
   for one part at a time, so after "Take it out" the panel asks to check again.
@@ -114,7 +114,7 @@ builds stay incremental.
 - Git ignores installed packages, so the copy gets links to `node_modules` and `.venv`, unless the
   command installs packages itself (it would do so in the user's folder).
 - A locked `<name>.lock` marks a copy as in use; `proof::clean_up` removes the ones a crashed app
-  left, at startup. Local git folders only. Checks that sometimes fail give wrong "proven" marks.
+  left, at startup. Local git folders only.
 
 ### Starting like `claude`
 
