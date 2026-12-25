@@ -74,7 +74,7 @@ history** across all of them, switching explicitly whenever you like.
   the agent may run. MCP servers (command or HTTP) added in Settings are offered to Claude on
   every account.
 - **An assistant on your screen**: press the robot in the left bar and a round button floats above all
-  your programs. Press it and talk, or hold Ctrl+Alt+Space in any program while you talk. It does each step as
+  your programs until you close it or Sennit; it never appears by itself at startup. Press it and talk, or hold Ctrl+Alt+Space in any program while you talk. It does each step as
   soon as it thinks of it, shows with a pointer of its own where it works, and answers in a bubble. Ask it to show
   you how, and it points without clicking. It asks before it presses something that sends, deletes or
   pays. It only listens when you ask it to; a setting lets it listen again after each reply.

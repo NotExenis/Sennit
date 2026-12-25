@@ -291,7 +291,6 @@ impl Instance {
             .and_then(|_| File::create(root.join("instance.lock")))
             .ok()
             .filter(|f| f.try_lock().is_ok());
-        FIRST.store(lock.is_some(), Ordering::Relaxed);
         Self { requests, lock }
     }
 
@@ -360,13 +359,6 @@ fn take_requests(dir: &Path) -> Vec<Launch> {
         }
     }
     out
-}
-
-/// Whether this is the first of the running apps, which has the assistant on screen.
-static FIRST: AtomicBool = AtomicBool::new(false);
-
-pub fn is_first() -> bool {
-    FIRST.load(Ordering::Relaxed)
 }
 
 /// Whether this app can open local files now (not while it shows a folder on a server).

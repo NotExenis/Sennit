@@ -357,7 +357,7 @@ can move one; the bubble measures itself and resizes its window, so nothing next
   and lets the user pick the keys; `global-hotkey` elsewhere. `sennit --talk` hands the same request to the
   running app through `launch.rs`.
 - Permission to use the computer is asked in the bubble, kept in memory until it is closed, and moves along
-  to its next conversation. Only the first running app restores the assistant.
+  to its next conversation. The assistant is never put on screen at startup: the user opens it.
 - Where the pointer can be read (not on Wayland), the server refuses the next action once the user moved the
   mouse, and tells Claude to stop.
 

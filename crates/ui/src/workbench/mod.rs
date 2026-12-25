@@ -1358,9 +1358,6 @@ impl Workbench {
             this.theme_choice = t;
             this.apply_theme_choice(cx);
         }
-        if !empty {
-            this.restore_assistant(window, cx);
-        }
         let local = folder.is_some() || with_files;
         if let Some(dir) = folder.or(workspace) {
             this.open_local(dir, window, cx);

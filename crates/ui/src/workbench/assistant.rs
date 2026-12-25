@@ -2,6 +2,8 @@
 //! answers in a bubble and works with the mouse and keyboard. This is what it does; how it looks
 //! is in `assistant_view.rs`. Its conversation is an ordinary chat, so it is in the chat list too.
 //!
+//! It only appears when the user opens it, never by itself when the app starts.
+//!
 //! It may use the computer only after the user agreed in the bubble, until it is closed or the
 //! app quits; that is never saved.
 //!
@@ -14,9 +16,6 @@ use desktop::hotkey::{Hotkey, HotkeyEvent};
 use gpui_kit::*;
 use std::time::{Duration, Instant};
 use store::Provider;
-
-/// Whether it was on screen when the app closed, so it comes back.
-const SHOWN: &str = "assistant_shown";
 
 /// Holding the shortcut longer than this is talking while it is held; shorter is a press.
 const HELD: Duration = Duration::from_millis(400);
@@ -72,14 +71,6 @@ impl Assistant {
 }
 
 impl Workbench {
-    pub(crate) fn restore_assistant(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let on = self.db.get_setting(SHOWN).ok().flatten();
-        // With several windows open only the first one has it.
-        if on.as_deref() == Some("on") && crate::launch::is_first() {
-            self.show_assistant(false, window, cx);
-        }
-    }
-
     pub(crate) fn toggle_assistant(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.assistant.shown() {
             self.close_assistant(cx);
@@ -90,7 +81,6 @@ impl Workbench {
 
     /// Puts it on screen, as a bubble or as only its button.
     fn show_assistant(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let _ = self.db.set_setting(SHOWN, "on");
         self.assistant.open = open;
         self.place_assistant(window, cx);
         if self.assistant.hotkey.is_some() {
@@ -180,7 +170,6 @@ impl Workbench {
 
     /// Takes it off the screen, and the computer away from it.
     pub(crate) fn close_assistant(&mut self, cx: &mut Context<Self>) {
-        let _ = self.db.set_setting(SHOWN, "off");
         self.stop_assistant(cx);
         if self.computer.allowed(self.assistant.chat) && self.assistant.chat.is_some() {
             self.computer_off(cx);
