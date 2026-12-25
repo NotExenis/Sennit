@@ -95,6 +95,27 @@ binary patch to the user's folder with `git apply` after `--check`; if their fil
 same places it refuses and changes nothing. Keeping or discarding removes every worktree, the
 pin and the group's folder; the chats stay in the history. Local folders only.
 
+### Proof view
+
+Proof view (`ui/proof.rs`, UI-free; `ui/workbench/proof_view.rs` for the bottom of the "Agent
+changed N files" panel) tells which parts of a change the project's check notices. It snapshots the
+folder like Attempts, makes one worktree in `<data>/proof/<name>`, and runs the check once as it is;
+if that fails there are no marks. Then each part (a hunk the agent's CLI reported, or a whole new
+file) is taken out alone, the check runs, and the part is put back. One copy is used for all, so
+builds stay incremental.
+
+- **Proven**: the check fails without it. **Loose**: it passes. **Not checked**: tests themselves,
+  text files, comments, files git ignores, parts that no longer fit, and checks that hang.
+- A loose part is never removed by itself: it may be needed without the check noticing. Marks hold
+  for one part at a time, so after "Take it out" the panel asks to check again.
+- "Prove it" sends an ordinary message in the chat. That one turn keeps the changes and marks
+  (`Proofs::turn_starts`), and when it ends only that part is checked again. Any other turn clears
+  them. Marks are not stored.
+- Git ignores installed packages, so the copy gets links to `node_modules` and `.venv`, unless the
+  command installs packages itself (it would do so in the user's folder).
+- A locked `<name>.lock` marks a copy as in use; `proof::clean_up` removes the ones a crashed app
+  left, at startup. Local git folders only. Checks that sometimes fail give wrong "proven" marks.
+
 ### Starting like `claude`
 
 Starting like `claude` (`agents::options`, `ui/launch.rs`, `ui/workbench/launch_chat.rs`,

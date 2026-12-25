@@ -48,6 +48,7 @@ mod models;
 mod palette;
 mod pasted;
 mod project;
+mod proof_view;
 mod recover;
 mod remote_ai;
 mod remote_dialog;
@@ -425,6 +426,8 @@ pub struct Workbench {
     pub(crate) allow_edits: bool,
     /// File changes from the latest agent turn of each chat.
     pub(crate) changes: HashMap<i64, Vec<ChangeRow>>,
+    /// Which parts of those changes the project's check notices (Proof view).
+    pub(crate) proofs: proof_view::Proofs,
     // workspace and editor
     pub(crate) workspace: Option<PathBuf>,
     pub(crate) tree: HashMap<PathBuf, Vec<Entry>>,
@@ -731,6 +734,7 @@ impl Workbench {
         let model_prefs = models::Prefs::load(&db);
         let chat_options = launch_chat::load(&db);
         let attempts = attempts_view::Attempts::new(&db, window, cx);
+        let proofs = proof_view::Proofs::new(window, cx);
         let ssh_manual_hosts = db.list_ssh_hosts().unwrap_or_default();
         let term_search_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("Search the terminal output…"));
@@ -999,6 +1003,7 @@ impl Workbench {
             chat_log_sig: 0,
             allow_edits,
             changes: HashMap::new(),
+            proofs,
             workspace: None,
             tree: HashMap::new(),
             expanded: HashSet::new(),
@@ -1353,6 +1358,8 @@ impl Workbench {
         }
         this.start_recovery(window, cx);
         this.inspect_all_attempts(window, cx);
+        let data = this.root.clone();
+        std::thread::spawn(move || crate::proof::clean_up(&data));
         // Developer aids for screenshot checks: open the palette / run a search at startup.
         #[cfg(debug_assertions)] // developer aid: compiled out of release builds
         match std::env::var("SENNIT_SCREEN").as_deref() {

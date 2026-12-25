@@ -43,6 +43,7 @@ impl Workbench {
         self.chat_options.remove(&Some(id));
         self.computer.forget(id);
         self.changes.remove(&id);
+        self.proofs.forget(id);
         self.unread.remove(&id);
         let _ = self.db.delete_chat(id);
         self.refresh_chats(cx);
@@ -194,7 +195,7 @@ impl Workbench {
         });
     }
 
-    fn near_bottom(&self) -> bool {
+    pub(super) fn near_bottom(&self) -> bool {
         let max = self.chat_scroll.max_offset().y;
         let off = -self.chat_scroll.offset().y;
         max <= px(0.) || off >= max - px(60.)
@@ -695,7 +696,9 @@ impl Workbench {
             extra_args: self.chat_args(chat_id, provider),
             images,
         };
-        self.changes.remove(&chat_id);
+        if !self.proofs.turn_starts(chat_id) {
+            self.changes.remove(&chat_id);
+        }
         let session_id = req.resume.clone();
         let setup = self.run_setup(chat_id, &account);
 
@@ -867,6 +870,7 @@ impl Workbench {
 
     /// Ends a chat's run, keeping what it did so far and the session it did it in.
     fn cut_off(&mut self, chat_id: i64, mark: &str, cx: &mut Context<Self>) {
+        self.proofs.turn_stopped(chat_id);
         let Some(run) = self.runs.remove(&chat_id) else {
             return;
         };
@@ -1170,6 +1174,7 @@ impl Workbench {
                     }
                 }
                 self.attempt_turn_ended(chat_id, window, cx);
+                self.proof_turn_ended(chat_id, window, cx);
             }
             AgentEvent::Error(e) => {
                 if let Some(run) = self.runs.remove(&chat_id) {
@@ -1185,6 +1190,7 @@ impl Workbench {
                 self.add_note(chat_id, &e);
                 self.chat_notice(chat_id, e);
                 self.attempt_turn_ended(chat_id, window, cx);
+                self.proof_turn_ended(chat_id, window, cx);
             }
         }
         if follow {
@@ -1289,6 +1295,7 @@ impl Workbench {
                     {
                         h.1 = true;
                     }
+                    this.proof_outdated(chat_id);
                     this.editor_notice.clear();
                     this.refresh_after_disk_change(&path, window, cx);
                     cx.notify();
@@ -1382,6 +1389,7 @@ impl Workbench {
                         c.reverted = true;
                         c.show_diff = false;
                     }
+                    this.proof_outdated(chat_id);
                     this.editor_notice.clear();
                     this.refresh_after_disk_change(&path, window, cx);
                     cx.notify();

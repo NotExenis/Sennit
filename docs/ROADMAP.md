@@ -28,6 +28,9 @@ Working notes on where the project is going. Not a promise.
   servers, snippet tab stops, state between calls, a gallery with signatures.
 - Remote: trash instead of permanent delete, agent shell commands on the server.
 
+- Proof view: show how much of each attempt is proven on the Attempts page; changes an agent made with
+  shell commands (only edits its CLI reports are checked now).
+
 ## Known limits
 
 - Cursor allows one login per machine (it keeps it in the system keyring), so one Cursor account.

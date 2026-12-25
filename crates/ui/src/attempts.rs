@@ -8,7 +8,7 @@
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 /// Commits made here are the app's, not the user's: git needs a name for them.
@@ -294,6 +294,8 @@ pub struct CheckResult {
     pub ok: bool,
     /// The end of what it printed (both streams).
     pub output: String,
+    /// It was stopped before it ended by itself.
+    pub cut_short: bool,
 }
 
 /// The last `max` bytes of `text`, starting at a line if one starts near there.
@@ -313,6 +315,16 @@ fn tail(text: &str, max: usize) -> String {
 /// Runs `command` with the system shell in `dir`. `CI` is set, so test tools do not wait in a
 /// watch mode. Stopped after `timeout`.
 pub fn run_check(dir: &Path, command: &str, timeout: Duration) -> CheckResult {
+    run_check_until(dir, command, timeout, &AtomicBool::new(false))
+}
+
+/// `run_check` that also ends when `cancel` is set.
+pub fn run_check_until(
+    dir: &Path,
+    command: &str,
+    timeout: Duration,
+    cancel: &AtomicBool,
+) -> CheckResult {
     let mut cmd = if cfg!(windows) {
         let mut c = Command::new("cmd");
         c.args(["/C", command]);
@@ -325,6 +337,8 @@ pub fn run_check(dir: &Path, command: &str, timeout: Duration) -> CheckResult {
     agents::quiet_std(&mut cmd)
         .current_dir(dir)
         .env("CI", "1")
+        // Python's compiled files go by whole seconds and can miss a quick edit.
+        .env("PYTHONDONTWRITEBYTECODE", "1")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -337,6 +351,7 @@ pub fn run_check(dir: &Path, command: &str, timeout: Duration) -> CheckResult {
             return CheckResult {
                 ok: false,
                 output: format!("Could not run the check: {e}"),
+                cut_short: false,
             }
         }
     };
@@ -355,7 +370,9 @@ pub fn run_check(dir: &Path, command: &str, timeout: Duration) -> CheckResult {
     let status = loop {
         match child.try_wait() {
             Ok(Some(s)) => break Some(s),
-            Ok(None) if start.elapsed() < timeout => std::thread::sleep(Duration::from_millis(100)),
+            Ok(None) if start.elapsed() < timeout && !cancel.load(Ordering::Relaxed) => {
+                std::thread::sleep(Duration::from_millis(100))
+            }
             _ => {
                 stop(&mut child);
                 break None;
@@ -380,6 +397,7 @@ pub fn run_check(dir: &Path, command: &str, timeout: Duration) -> CheckResult {
     CheckResult {
         ok: status.is_some_and(|s| s.success()),
         output,
+        cut_short: status.is_none(),
     }
 }
 

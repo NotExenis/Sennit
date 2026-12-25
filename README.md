@@ -100,6 +100,11 @@ history** across all of them, switching explicitly whenever you like.
   files, line counts and test result side by side; "Keep this one" applies that attempt to your
   folder and removes the copies. It says up front how many replies it will use, and you always
   pick the accounts yourself. Needs a local git folder.
+- **Proof view: which changes matter?** After an agent changed your code, Sennit can take out each
+  change alone, in a hidden copy, and run your test command. **Proven** means something fails
+  without it, **loose** means nothing notices. For a loose change you choose: let the agent write a
+  test for it, take it out, or leave it. The checking uses no AI. Needs a local git folder and a test
+  or build command; many changes in a slow project take a while.
 - **Skills**: a built-in library of short, practical skills (languages, code review, tests,
   debugging...) installed into each account's own config, plus import from a folder or git.
 - **Remote work over SSH**: browse and edit files on a server, search it, open a terminal in

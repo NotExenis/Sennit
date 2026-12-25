@@ -18,6 +18,7 @@ mod login_path;
 mod lsp_providers;
 mod matcher;
 mod perf;
+mod proof;
 mod provider;
 mod recent;
 mod recovery;

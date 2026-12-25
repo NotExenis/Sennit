@@ -843,6 +843,7 @@ impl Workbench {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(format!("Agent changed {} file(s)", changes.len())),
             )
+            .children(self.proof_summary())
             // Folded: the totals stand in for the per-file rows.
             .when(folded, |d| {
                 d.child(
@@ -926,6 +927,7 @@ impl Workbench {
                         }))
                         .child(format!("{rel}{tag}")),
                 )
+                .children(self.proof_dot(i, &theme))
                 .child(
                     div()
                         .text_xs()
@@ -986,6 +988,21 @@ impl Workbench {
                             .pt_1()
                             .text_color(theme.muted_foreground)
                             .child(format!("Change {} of {}", hi + 1, c.hunks.len()))
+                            .child(div().flex_1())
+                            .children(self.proof_mark(c, Some(h)).filter(|_| !done).and_then(|m| {
+                                let (word, color, tip) = super::proof_view::mark_label(m, &theme)?;
+                                Some(
+                                    div()
+                                        .id(("proof-mark", i * 1000 + hi))
+                                        .px_2()
+                                        .text_color(color)
+                                        .child(word)
+                                        .tooltip(move |window, cx| {
+                                            gpui_kit::component::tooltip::Tooltip::new(tip.clone())
+                                                .build(window, cx)
+                                        }),
+                                )
+                            }))
                             .child(if *done {
                                 div().child("reverted").into_any_element()
                             } else {
@@ -1020,7 +1037,7 @@ impl Workbench {
                 ));
             }
         }
-        Some(col.into_any_element())
+        Some(col.children(self.proof_section(cx)).into_any_element())
     }
 }
 
