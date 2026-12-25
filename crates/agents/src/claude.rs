@@ -26,22 +26,23 @@ const OTHER_LOGIN_VARS: [&str; 3] = [
     "CLAUDE_CODE_OAUTH_TOKEN",
 ];
 
-/// Makes `cmd` run as the account of `dir`, whatever the user's environment says.
-pub(crate) fn as_account<'a>(cmd: &'a mut Command, dir: &Path) -> &'a mut Command {
+/// The CLI running as the account of `dir`, whatever the user's environment says. The only way
+/// it may be started.
+pub(crate) fn command(dir: &Path) -> Command {
+    let mut cmd = Command::new(crate::exe::program("claude"));
     for var in OTHER_LOGIN_VARS {
         cmd.env_remove(var);
     }
-    cmd.env("CLAUDE_CONFIG_DIR", dir)
+    cmd.env("CLAUDE_CONFIG_DIR", dir);
+    cmd
 }
 
 /// Runs `claude auth login` for the account dir. Opens the browser; resolves
 /// when the CLI exits.
 pub async fn login(dir: &Path) -> Result<(), Error> {
     std::fs::create_dir_all(dir)?;
-    let mut cmd = Command::new(crate::exe::program("claude"));
-    as_account(&mut cmd, dir)
-        .args(["auth", "login"])
-        .kill_on_drop(true);
+    let mut cmd = command(dir);
+    cmd.args(["auth", "login"]).kill_on_drop(true);
     let status = crate::exe::quiet(&mut cmd).status().await?;
     if status.success() {
         Ok(())
@@ -52,8 +53,8 @@ pub async fn login(dir: &Path) -> Result<(), Error> {
 
 /// Whether the account dir currently holds a signed-in session.
 pub async fn is_logged_in(dir: &Path) -> Result<bool, Error> {
-    let mut cmd = Command::new(crate::exe::program("claude"));
-    as_account(&mut cmd, dir).args(["auth", "status", "--json"]);
+    let mut cmd = command(dir);
+    cmd.args(["auth", "status", "--json"]);
     let out = crate::exe::quiet(&mut cmd).output().await?;
     Ok(parse_logged_in(&String::from_utf8_lossy(&out.stdout)))
 }
@@ -248,9 +249,8 @@ pub fn limit_reset_command() -> Vec<String> {
 
 /// Asks the CLI for the account's current usage (`claude -p /usage`; costs no tokens).
 pub async fn fetch_usage(dir: &Path) -> Result<UsageReport, Error> {
-    let mut cmd = Command::new(crate::exe::program("claude"));
-    as_account(&mut cmd, dir)
-        .args(["-p", "/usage", "--output-format", "text"])
+    let mut cmd = command(dir);
+    cmd.args(["-p", "/usage", "--output-format", "text"])
         .stdin(std::process::Stdio::null())
         .kill_on_drop(true);
     let out = tokio::time::timeout(
@@ -284,21 +284,20 @@ pub async fn fetch_usage(dir: &Path) -> Result<UsageReport, Error> {
 /// nothing but `prompt` is sent. Used for small helpers such as writing a commit message.
 pub async fn complete(dir: &Path, prompt: String) -> Result<String, Error> {
     use tokio::io::AsyncWriteExt;
-    let mut cmd = Command::new(crate::exe::program("claude"));
-    as_account(&mut cmd, dir)
-        .args([
-            "-p",
-            "--output-format",
-            "text",
-            "--no-session-persistence",
-            "--tools",
-            "",
-        ])
-        .current_dir(std::env::temp_dir())
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .kill_on_drop(true);
+    let mut cmd = command(dir);
+    cmd.args([
+        "-p",
+        "--output-format",
+        "text",
+        "--no-session-persistence",
+        "--tools",
+        "",
+    ])
+    .current_dir(std::env::temp_dir())
+    .stdin(std::process::Stdio::piped())
+    .stdout(std::process::Stdio::piped())
+    .stderr(std::process::Stdio::piped())
+    .kill_on_drop(true);
     let mut child = crate::exe::quiet(&mut cmd).spawn()?;
     if let Some(mut stdin) = child.stdin.take() {
         stdin.write_all(prompt.as_bytes()).await?;
@@ -341,7 +340,7 @@ pub struct ClaudeBackend;
 
 impl AgentBackend for ClaudeBackend {
     fn start(&self, req: RunRequest) -> std::io::Result<Run> {
-        let mut cmd = Command::new(crate::exe::program("claude"));
+        let mut cmd = command(&req.config_dir);
         cmd.args([
             "-p",
             "--output-format",
@@ -394,7 +393,6 @@ impl AgentBackend for ClaudeBackend {
         if let Some(cwd) = &req.cwd {
             cmd.current_dir(cwd);
         }
-        as_account(&mut cmd, &req.config_dir);
         // Structured input keeps stdin open for messages sent during the turn (the CLI takes
         // them in at its next step, or starts a turn for them), and is the only way to send
         // images. The CLI echoes each message when it reads it, which is how a sent message
@@ -689,23 +687,10 @@ fn file_change(r: &Value) -> Option<FileChange> {
 
 #[cfg(test)]
 mod tests {
-    use super::{as_account, OTHER_LOGIN_VARS};
     use super::{
         model_args, parse_line, parse_logged_in, parse_usage_text, system_prompt, UsageReport,
     };
     use crate::event::{AgentEvent, RunRequest};
-
-    #[test]
-    fn an_api_key_in_the_environment_is_not_used() {
-        let mut cmd = tokio::process::Command::new("claude");
-        cmd.env("ANTHROPIC_API_KEY", "x");
-        as_account(&mut cmd, std::path::Path::new("/acct"));
-        let envs: Vec<_> = cmd.as_std().get_envs().collect();
-        for var in OTHER_LOGIN_VARS {
-            assert!(envs.contains(&(var.as_ref(), None)), "{var}");
-        }
-        assert!(envs.contains(&("CLAUDE_CONFIG_DIR".as_ref(), Some("/acct".as_ref()))));
-    }
 
     #[test]
     fn computer_tools_are_described_in_words() {

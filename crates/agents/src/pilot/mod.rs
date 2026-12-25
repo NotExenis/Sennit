@@ -743,7 +743,7 @@ enum Said {
 
 impl Cli {
     fn start(setup: &Setup) -> Result<Self, String> {
-        let mut cmd = tokio::process::Command::new(crate::exe::program("claude"));
+        let mut cmd = crate::claude::command(&setup.config_dir);
         cmd.args([
             "-p",
             "--input-format=stream-json",
@@ -766,7 +766,7 @@ impl Cli {
         {
             cmd.arg(format!("--model={m}"));
         }
-        crate::claude::as_account(&mut cmd, &setup.config_dir)
+        cmd
             // Outside any project, so nothing of one is read.
             .current_dir(std::env::temp_dir())
             .stdin(Stdio::piped())
