@@ -587,7 +587,7 @@ impl Workbench {
                     .child(format!("and {} more", p.denials.len() - 3)),
             );
         }
-        if waiting == Some(true) {
+        if waiting == Some(true) && !p.protected {
             lines = lines.child(
                 div()
                     .text_xs()
@@ -600,18 +600,25 @@ impl Workbench {
             .denials
             .iter()
             .any(|d| !d.is_removal() && !d.lasting_rules().is_empty());
-        // The agent already got there another way: answers only count for next time.
-        let done = p.worked_around;
-        let mut buttons = div().flex().flex_wrap().gap_1p5().child(
-            Button::new("appr-once")
-                .when(!done, |b| b.primary())
-                .xsmall()
-                .label(if done { "Allow and redo" } else { "Allow once" })
-                .on_click(
-                    cx.listener(|this, _, w, cx| this.answer_approval(Approval::Once, w, cx)),
-                ),
-        );
-        if can_remember {
+        // The agent went on without it (answers only count for next time), or allowing it does not help.
+        let done = p.worked_around || p.protected;
+        let mut buttons = div().flex().flex_wrap().gap_1p5();
+        if !p.protected {
+            buttons = buttons.child(
+                Button::new("appr-once")
+                    .when(!done, |b| b.primary())
+                    .xsmall()
+                    .label(if done {
+                        "Allow after all"
+                    } else {
+                        "Allow once"
+                    })
+                    .on_click(
+                        cx.listener(|this, _, w, cx| this.answer_approval(Approval::Once, w, cx)),
+                    ),
+            );
+        }
+        if can_remember && !p.protected {
             buttons = buttons.child(
                 Button::new("appr-always")
                     .xsmall()
@@ -627,7 +634,7 @@ impl Workbench {
         }
         let only_removals = p.denials.iter().all(|d| d.is_removal());
         let first = self.settings.first_command_pending(p.account.id);
-        if !only_removals {
+        if !only_removals && !p.protected {
             buttons = buttons.child(
                 Button::new("appr-all")
                     .xsmall()
@@ -636,7 +643,7 @@ impl Workbench {
                     } else {
                         "Allow everything"
                     })
-                    .tooltip("Run any command without asking. Deleting is still asked every time.")
+                    .tooltip("Do this and run any command without asking, from now on. Deleting is still asked every time.")
                     .on_click(cx.listener(|this, _, w, cx| {
                         this.answer_approval(Approval::Everything, w, cx)
                     })),
@@ -659,27 +666,13 @@ impl Workbench {
             theme.warning
         };
         Some(
-            banner(
-                if done {
-                    "Claude was refused this and did it another way:".to_string()
-                } else if any_removal {
-                    "Claude wants to delete something. Allow it?".to_string()
-                } else if first {
-                    format!(
-                        "First command from “{}” on this PC. Allow it?",
-                        p.account.name
-                    )
-                } else {
-                    "Claude needs your OK to run:".to_string()
-                },
-                color,
-            )
-            .flex()
-            .flex_col()
-            .gap_1p5()
-            .child(lines)
-            .child(buttons)
-            .into_any_element(),
+            banner(super::chat::refused_title(p, first), color)
+                .flex()
+                .flex_col()
+                .gap_1p5()
+                .child(lines)
+                .child(buttons)
+                .into_any_element(),
         )
     }
 

@@ -322,8 +322,19 @@ impl Workbench {
             account: account.id,
             choice: self.choice_for(Some(chat_id), account.provider),
             allow_edits: self.allow_edits,
+            rules: self.standing_rules(account.id),
             computer: self.computer_on(chat_id, account.provider),
         }
+    }
+
+    /// What this account's agent may do without asking, in every turn.
+    fn standing_rules(&self, account_id: i64) -> Vec<String> {
+        let mut rules = self.settings.allowed_tools.clone();
+        if self.settings.commands_free(account_id) {
+            rules.extend(agents::free_tools(self.allow_edits));
+        }
+        rules.extend(self.mcp.trusted_rules());
+        rules
     }
 
     /// The chat's run only waits for background work, and the user has picked another account,
@@ -373,6 +384,7 @@ impl Workbench {
         chat_id: i64,
         account: &Account,
         denied: &[agents::Denial],
+        granted: &[agents::Denial],
         tools: &[ToolCard],
     ) {
         if denied.is_empty() || account.provider != Provider::Claude {
@@ -381,6 +393,7 @@ impl Workbench {
         let approval = super::PendingApproval {
             account: account.clone(),
             worked_around: worked_around(tools, denied),
+            protected: refused_again(denied, granted),
             denials: denied.to_vec(),
         };
         self.approvals.insert(chat_id, approval);
@@ -641,15 +654,10 @@ impl Workbench {
         };
         let provider = account.provider;
         let grants = self.grants.remove(&chat_id).unwrap_or_default();
-        let mut allowed_tools = self.settings.allowed_tools.clone();
         // Approving a removal must not take the other commands' freedom away for that turn,
         // or every command after it would be asked about again.
-        if self.settings.commands_free(account.id) {
-            allowed_tools
-                .extend(["Bash", "PowerShell", "WebFetch", "WebSearch"].map(str::to_owned));
-        }
+        let mut allowed_tools = self.standing_rules(account.id);
         allowed_tools.extend(grants.rules);
-        allowed_tools.extend(self.mcp.trusted_rules());
         let computer = self
             .computer_on(chat_id, provider)
             .then(super::computer::server)
@@ -748,6 +756,7 @@ impl Workbench {
                 tools: Vec::new(),
                 setup,
                 denied: Vec::new(),
+                granted: grants.calls,
                 asked: 0,
                 input: None,
                 context_tokens: None,
@@ -804,6 +813,12 @@ impl Workbench {
         if choice == Approval::Everything {
             self.settings.set(&self.db, "agent_allow_all", "on");
             self.settings.allow_commands_for(&self.db, p.account.id);
+            if p.denials.iter().any(|d| d.is_edit()) {
+                self.settings.set(&self.db, "allow_edits", "on");
+            }
+            for rule in p.denials.iter().filter_map(|d| d.everything_rule()) {
+                let _ = self.settings.add_tool(&rule);
+            }
         }
         self.settings.save_tools(&self.db);
         self.apply_settings(window, cx);
@@ -814,10 +829,13 @@ impl Workbench {
             return;
         }
         // Rules that only apply to this turn (removals, or commands too odd to save).
-        let removals = p.denials.iter().filter(|d| d.is_removal());
+        // Every command counts as a possible removal here: the CLI's deny rules can match one that
+        // is none, which would then be refused again.
+        let commands = p.denials.iter().filter(|d| d.is_shell());
         let grants = super::Grants {
-            removals: removals.map(|d| d.detail.clone()).collect(),
+            removals: commands.map(|d| d.detail.clone()).collect(),
             rules,
+            calls: p.denials.clone(),
         };
         self.grants.insert(chat_id, grants);
         // The CLI takes new permissions only when it starts.
@@ -854,7 +872,7 @@ impl Workbench {
         };
         self.end_subagents(chat_id, cx);
         self.requeue_unread(run.steered.clone());
-        self.save_tools(chat_id, &run.tools);
+        self.save_tools(chat_id, &run.tools, &[]);
         let id = run.account.id;
         let cwd = run.cwd.to_string_lossy();
         let stored = self.db.get_session(chat_id, id, &cwd).ok().flatten();
@@ -888,10 +906,22 @@ impl Workbench {
         }
     }
 
-    /// Stores finished tool calls in the history as compact cards.
-    pub(super) fn save_tools(&mut self, chat_id: i64, tools: &[ToolCard]) {
+    /// Stores finished tool calls in the history as compact cards. `denied` are the calls the
+    /// CLI refused, as far as known.
+    pub(super) fn save_tools(
+        &mut self,
+        chat_id: i64,
+        tools: &[ToolCard],
+        denied: &[agents::Denial],
+    ) {
         for t in tools {
-            let mark = if t.ok == Some(false) { " (failed)" } else { "" };
+            let mark = if denied.iter().any(|d| d.tool_use_id == t.id) {
+                REFUSED
+            } else if t.ok == Some(false) {
+                FAILED
+            } else {
+                ""
+            };
             let line = format!("{}{mark}", t.summary);
             if let Ok(m) = self.db.add_message(chat_id, Role::Tool, &line, None) {
                 self.show_message(m);
@@ -979,15 +1009,16 @@ impl Workbench {
                 run.replied |= !content.trim().is_empty();
                 let tools = std::mem::take(&mut run.tools);
                 let (account, cwd) = (run.account.clone(), run.cwd.clone());
+                let granted = run.granted.clone();
                 if !shown {
                     self.unread.insert(chat_id);
                 }
-                self.save_tools(chat_id, &tools);
+                self.save_tools(chat_id, &tools, &refused);
                 self.reply_finished(chat_id, &content, window, cx);
                 if !content.trim().is_empty() {
                     self.save_assistant(chat_id, &account, &content, cx);
                 }
-                self.ask_about_refused(chat_id, &account, &refused, &tools);
+                self.ask_about_refused(chat_id, &account, &refused, &granted, &tools);
                 if let Some(sid) = session_id {
                     let cwd = cwd.to_string_lossy();
                     let _ = self.db.set_session(chat_id, account.id, &sid, &cwd);
@@ -1046,7 +1077,7 @@ impl Workbench {
                     let buf = std::mem::take(&mut run.buf);
                     let tools = std::mem::take(&mut run.tools);
                     let account = run.account.clone();
-                    self.save_tools(chat_id, &tools);
+                    self.save_tools(chat_id, &tools, &[]);
                     if !buf.trim().is_empty() {
                         self.save_assistant(chat_id, &account, &buf, cx);
                     }
@@ -1087,7 +1118,7 @@ impl Workbench {
                 self.requeue_unread(std::mem::take(&mut run.steered));
                 // A reply changes the account's usage: read the real number again.
                 self.refresh_usage(Some(run.account.id), window, cx);
-                self.save_tools(chat_id, &run.tools);
+                self.save_tools(chat_id, &run.tools, &run.denied);
                 if is_error {
                     self.record_session_use(chat_id, &run);
                     self.save_partial(chat_id, &run.account, &run.buf, cx);
@@ -1126,7 +1157,13 @@ impl Workbench {
                         let _ = self.db.set_session(chat_id, run.account.id, &sid, &cwd);
                         self.record_session_use(chat_id, &run);
                         let refused = &run.denied[run.asked..];
-                        self.ask_about_refused(chat_id, &run.account, refused, &run.tools);
+                        self.ask_about_refused(
+                            chat_id,
+                            &run.account,
+                            refused,
+                            &run.granted,
+                            &run.tools,
+                        );
                     }
                     if !self.approvals.contains_key(&chat_id) {
                         self.send_next_queued(chat_id, window, cx);
@@ -1139,7 +1176,7 @@ impl Workbench {
                     self.end_subagents(chat_id, cx);
                     self.record_session_use(chat_id, &run);
                     self.requeue_unread(run.steered);
-                    self.save_tools(chat_id, &run.tools);
+                    self.save_tools(chat_id, &run.tools, &[]);
                     self.save_partial(chat_id, &run.account, &run.buf, cx);
                 }
                 if !shown {
@@ -1510,6 +1547,36 @@ pub(crate) fn worked_around(tools: &[ToolCard], denials: &[agents::Denial]) -> b
         })
 }
 
+/// Whether all of `denied` was allowed for this very run, so that allowing it does not help.
+pub(crate) fn refused_again(denied: &[agents::Denial], granted: &[agents::Denial]) -> bool {
+    !denied.is_empty()
+        && denied
+            .iter()
+            .all(|d| !d.detail.is_empty() && granted.iter().any(|g| d.repeats(g)))
+}
+
+/// What the bar above the composer says about refused calls. That the agent went on does not
+/// mean it reached the same goal, so it does not say so.
+pub(crate) fn refused_title(p: &super::PendingApproval, first_command: bool) -> String {
+    let removals = p.denials.iter().filter(|d| d.is_removal()).count();
+    if p.protected {
+        "You allowed this, but Claude Code protects it and refused it again. If you want it, do it yourself:".into()
+    } else if p.worked_around && removals == p.denials.len() {
+        "This was not run, because it deletes something. Claude went on without it:".into()
+    } else if p.worked_around {
+        "This was refused. Claude went on with something else:".into()
+    } else if removals > 0 {
+        "Claude wants to delete something. Allow it?".into()
+    } else if first_command {
+        format!(
+            "First command from “{}” on this PC. Allow it?",
+            p.account.name
+        )
+    } else {
+        "Claude needs your OK for:".into()
+    }
+}
+
 /// The message that resumes the session after the user allowed refused calls.
 pub(crate) fn resume_prompt(denials: &[agents::Denial]) -> String {
     let what: Vec<String> = denials
@@ -1531,6 +1598,15 @@ pub(crate) fn resume_prompt(denials: &[agents::Denial]) -> String {
         "The user now allows what was refused:\n{}\nIf you already did this another way, do not do it again; just say so in one line. Otherwise carry on and finish the task.",
         what.join("\n")
     )
+}
+
+/// Marks at the end of a stored tool line.
+const FAILED: &str = " (failed)";
+const REFUSED: &str = " (refused)";
+
+/// Whether a stored tool line is about a call that did not do its work.
+pub(crate) fn tool_failed(line: &str) -> bool {
+    line.ends_with(FAILED) || line.ends_with(REFUSED)
 }
 
 /// How the user answered a refused command.
@@ -1621,6 +1697,48 @@ mod tests {
             &edited,
             &[denial("a", "x"), denial("missing", "y")]
         ));
+    }
+
+    #[core::prelude::v1::test]
+    fn stored_tool_lines_tell_whether_they_failed() {
+        assert!(tool_failed("Bash make (failed)") && tool_failed("Bash rm x (refused)"));
+        assert!(!tool_failed("Bash make") && !tool_failed("Bash echo (failed) x"));
+    }
+
+    #[core::prelude::v1::test]
+    fn knows_when_allowing_did_not_help() {
+        let (a, b) = (denial("1", "mkdir .claude/x"), denial("2", "make"));
+        let again = denial("9", "mkdir .claude/x");
+        assert!(!refused_again(
+            &[again.clone(), b.clone()],
+            std::slice::from_ref(&a)
+        ));
+        assert!(refused_again(&[again], &[a, b]));
+        assert!(!refused_again(&[denial("1", "make")], &[]));
+        assert!(!refused_again(&[], &[]));
+    }
+
+    #[core::prelude::v1::test]
+    fn the_bar_does_not_claim_a_deletion_was_done() {
+        let title = |cmd: &str, worked_around, protected| {
+            let p = super::super::PendingApproval {
+                account: Account {
+                    id: 1,
+                    name: "Work".into(),
+                    provider: Provider::Claude,
+                    dir: String::new(),
+                },
+                denials: vec![denial("a", cmd)],
+                worked_around,
+                protected,
+            };
+            refused_title(&p, false)
+        };
+        assert!(title("make && rm x", true, false).contains("not run"));
+        assert!(title("rm x", false, false).contains("wants to delete"));
+        assert!(title("sed -i x f", true, false).contains("something else"));
+        assert!(title("make", false, false).contains("your OK"));
+        assert!(title("mkdir .claude/x", false, true).contains("protects"));
     }
 
     #[core::prelude::v1::test]

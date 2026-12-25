@@ -42,6 +42,8 @@ step). They are bound in the `Input && mode == editor` key context only. The sid
 (`workbench/side_pane.rs`) shows a second open tab or a live Markdown preview; one editor state is
 never drawn twice. Format document (`format.rs`) pipes the text through an installed formatter.
 
+### Tabs, images and encodings
+
 Tabs are read by `files::load_for_tab`. Image files (by extension, format checked from the
 contents) become image tabs (`workbench/image_tab.rs`): the picture is drawn instead of the editor,
 which stays empty and is never edited or saved (`save_tab`, the line commands, format and the gutter
@@ -52,17 +54,23 @@ whose 256 bytes all map to distinct characters, so an unedited file is saved bac
 status bar item switches the tab to UTF-8. Closed tabs (user closes only, not files that vanished)
 are remembered with their cursor line for Ctrl+Shift+T, cleared when the folder changes host.
 
+### Crash recovery
+
 Unsaved edits (`recovery.rs`, `workbench/recover.rs`): every two seconds tabs with new unsaved edits
 are copied to `<data>/unsaved/<instance>/` (readable by the user only), and copies of saved or closed
 tabs are deleted. Each running app holds a file lock in its folder; at startup the folders nobody
 holds (their app crashed) are taken over and their copies come back as unsaved tabs, those of files
 on a server once it is connected. Quitting after the unsaved-changes warning deletes them.
 
+### Starting with files and folders
+
 Starting with paths (`launch.rs`): the first app to start holds `<data>/instance.lock`. A later start
 with only files leaves a request in `<data>/open-requests/`, which the first app picks up (it looks
 four times a second, unless it shows a folder on a server); without an answer in 1.5 s the new process
 opens the files itself. A folder, a chat, or no arguments always starts a separate window. macOS sends
 files through `on_open_urls` instead.
+
+### Projects
 
 Projects (`workbench/project.rs`): what is open belongs to the open folder. Its key is the local path,
 or `ssh:<host>:<path>` on a server. Tabs, expanded folders and chat tabs are saved per key (setting
@@ -71,6 +79,8 @@ Opening another folder saves the old project, closes its tabs (not those with un
 the new folder) and brings back the new one's. Each window is its own process: "New window" starts the
 program again, empty through `SENNIT_EMPTY_WINDOW`, or with a folder as argument. Settings that several
 windows change, like the recent folders, are read again before they are written.
+
+### Attempts
 
 Attempts (`ui/attempts.rs` for git, UI-free; `ui/workbench/attempts_view.rs` for the page;
 tables `attempt_groups` and `attempts`): the open folder's repository is snapshotted into a commit
@@ -85,6 +95,8 @@ binary patch to the user's folder with `git apply` after `--check`; if their fil
 same places it refuses and changes nothing. Keeping or discarding removes every worktree, the
 pin and the group's folder; the chats stay in the history. Local folders only.
 
+### Starting like `claude`
+
 Starting like `claude` (`agents::options`, `ui/launch.rs`, `ui/workbench/launch_chat.rs`,
 `ui/terminal_command.rs`): every option is looked up in one table that passes it on (paths made
 absolute), ignores it, or refuses it with a reason (`--dangerously-skip-permissions`, `-p`, ...);
@@ -95,15 +107,21 @@ check is done. Started from a terminal, the app opens the terminal's folder and 
 background so the terminal is free (not in debug builds or the Flatpak); on Windows it attaches to
 the parent console for help and errors.
 
+### Indentation
+
 Indentation (`indent.rs`): `load_for_tab` works out a `FileStyle`: `.editorconfig` first (local files),
 then what the text shows, then the settings. It also carries `.editorconfig`'s trailing-whitespace and
 final-newline rules for saving. The status bar shows it and can change it for the tab. An edited
 `.editorconfig` applies to files opened (or reloaded) after that.
 
+### Project search
+
 Project search (`matcher.rs`, `workspace::search_files`): one `Matcher` (plain or regex, case, whole
 word) is used line by line for searching, marking and replacing, so they always agree. Files are
 walked with the `ignore` crate. On a server it is `grep` with the same switches (`-E` syntax), the
 fixed list of skipped folders and no `.gitignore`.
+
+### Language servers
 
 Language servers (`workbench/lsp_glue.rs`): one per language family (`lsp::servers::server_key`),
 started for the open local folder when a file of that language opens, and only if it is installed
@@ -123,6 +141,8 @@ permission, command allow-list, standing instructions) and starts the backend. E
 revert), usage. If the account differs from the last assistant reply, the prompt carries a
 transcript built by `agents::transcript` within a character budget.
 
+### Several chats at once
+
 Several chats can run at once (`workbench/chat_tabs.rs`). Running replies, refused commands,
 one-turn permissions and file changes are kept per chat id (`runs`, `approvals`, `grants`,
 `changes`), so events always land in their own chat, on screen or not. `current`, `messages`,
@@ -137,10 +157,30 @@ them; without a folder it shows all. A chat of another local project keeps worki
 (`other_folder_of`), also when it is opened or its queued messages are sent while another one is open.
 Chats from before the column got the folder their agent last worked in.
 
+### Stopped replies and errors
+
 A reply that is stopped, or that the app closes on, ends in `Workbench::cut_off`: it stores the session
 and a reply (just the mark if nothing was written), so the next message resumes that session. A new
 session stopped before its first step is not kept, because the CLI cannot resume it. Errors are stored
 in the chat as notes, so one that happened in the background can still be read.
+
+### Permissions and refused calls
+
+The CLI runs headless, so it cannot ask (Claude only; `agents::permissions`). What is not allowed is refused,
+the agent is told to look for another way, and the `result` lists the refusals. The app then shows them in a bar
+above the composer; allowing one resumes the session in a new run with the extra rules (`Grants`).
+
+- "Run commands without asking" (on by default) allows `free_tools`: commands, the web, and the file tools, because the
+  CLI otherwise refuses every file outside the project. Changing files also needs "Agent may edit files".
+- "Allow everything" in the bar switches that on, and also saves a rule for a refused tool it does not cover (for an MCP
+  tool, its whole server).
+- Deny rules stop removals in every mode. The CLI refuses a whole command if any part of it matches.
+- The CLI protects some files (`.git`, `.claude`) whatever the rules say. If a call the user just allowed is refused
+  again, the bar says so and offers no more buttons (`refused_again`).
+- When other tools worked after the refusal (`worked_around`), the bar only says the agent went on, not that it
+  reached the goal, and saving a rule does not run anything again.
+
+### Queue and "send now"
 
 Messages written while a reply runs: Enter queues them (`Workbench::queued`, per chat); a chat's next one is sent when its reply finishes normally, also in the background (not after an
 error, a stop, or while a refused command waits for an answer). Ctrl+Enter ("send now") hands
@@ -152,6 +192,8 @@ ends makes the CLI start another turn; the run waits for it (up to 20 s) before 
 never read go back to the front of the queue. Cursor and Codex cannot take input mid-turn, so
 "send now" stops the reply and sends the message. `/skill` messages always queue (the CLI
 echoes them expanded, so they cannot be matched).
+
+### Subagents
 
 Subagents (Claude): each one gets a chat of its own inside the chat that started it
 (`chats.parent_id`, deleted with it), listed under it like files in a folder and read-only
@@ -169,11 +211,13 @@ call id, while its messages keep the first one (also in a resumed session). One 
 sends a message or two after its end; those are skipped. Either one taken for a new subagent would
 leave an empty chat and a run that never ends.
 
+### Background shell commands
+
 Background shell commands (Claude) keep the run going the same way. The CLI lists the running ones in
 `background_tasks_changed`, which becomes `AgentEvent::BackgroundCommands`; a subagent's own commands
 are left out, they end with it. When one ends, the CLI starts a turn to report it. Until then the chat
 says what it waits for and takes messages, also `/skill` and the CLI's own commands. A run cannot change
-its account, model, effort or edit permission, so a message sent after changing one of those starts a new run
+its account, model, effort or permissions, so a message sent after changing one of those starts a new run
 (`run_outdated`), and so does allowing a refused command; both end what runs in the background.
 
 Killing the CLI would leave its commands running with nobody watching. A CLI that has some is therefore
@@ -187,6 +231,8 @@ If a run was still cut off (a crash), the resumed CLI first reports the lost com
 with an empty `result` (`origin.kind` is `task-notification`, `num_turns` 0), before it reads the prompt.
 `claude/subagents.rs` skips that result; taken as the end of the turn, it would lose the message.
 
+### Attachments and images
+
 Attachments (files dragged onto the composer, or images pasted into it) are named in a closing
 note on the user message; the agent reads files itself. Pasted images are saved by
 `workbench/pasted.rs` into `<data>/pasted-images/` (scaled to at most 2000 px and 3.75 MB, PNG or
@@ -194,6 +240,8 @@ JPEG). When a turn starts, the image attachments of that message (PNG, JPEG, GIF
 `RunRequest.images` and are left out of the note: Claude receives them inline as base64 image
 blocks in a `--input-format=stream-json` user message (`agents::images`), Codex as
 `--image=<path>` arguments. Cursor has no image input, so it keeps the paths in the note.
+
+### MCP servers
 
 MCP servers added in Settings (`agents::mcp`, UI in `workbench/mcp_view.rs`, saved as JSON in
 the `mcp_servers` setting) are written to `<data>/mcp/claude.json` (mode 0600, atomic) and passed
@@ -205,6 +253,8 @@ ask-after-the-turn flow as commands unless the server is marked "No asking" (`mc
 other programs' configs (Claude Desktop, `~/.claude.json`, Cursor, VS Code, Windsurf, Gemini CLI,
 and the open project's `.mcp.json` / `.cursor/mcp.json` / `.vscode/mcp.json`), never writes to
 them, and adds nothing until the user clicks Add on a listed server.
+
+## Computer use
 
 Computer use (`desktop` crate, `workbench/computer.rs`): the monitor button in the composer lets Claude
 see the screens and use the mouse and keyboard in that chat, after a question. The choice is kept in
@@ -222,6 +272,8 @@ screen, so display scaling stays in one place.
 - X11 (`linux/x11.rs`), macOS and Windows (`native.rs`): `enigo` for input, the X server or `xcap` for
   pictures. macOS needs Accessibility and Screen Recording for Sennit.
 
+## Voice
+
 Voice (`voice` crate, `workbench/voice_view.rs`): the microphone button records until it is pressed again,
 a speech model turns the sound into text on this computer, and the text goes into the
 composer (`voice_send` sends it at once). With `voice_replies`, the reply to a spoken message is read
@@ -232,6 +284,8 @@ aloud: the text after the last tool call, without code and tables, by `espeak-ng
 and for `auto`, Whisper `small` for the rest (Turkish, Chinese, Japanese, Korean). On 25 Dutch and 25 English test recordings
 Parakeet got 7% and 2% of the words wrong, Whisper `small` 21% and 6%, and it was 3 to 4 times as fast. `whisper-rs` has no
 Parakeet, so `crates/voice/parakeet/` has its source, built on the engine that `whisper-rs-sys` links.
+
+## Assistant on screen
 
 Assistant on screen (`workbench/assistant.rs`, `assistant_view.rs`): a window of its own above all others,
 which shows a round button or a bubble. All state and work are in the `Workbench`; the window only draws it

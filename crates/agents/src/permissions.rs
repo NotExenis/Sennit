@@ -9,7 +9,20 @@ use serde_json::Value;
 
 /// Told to the agent with every turn, so a refusal makes it look for another way before it
 /// stops and waits for the user.
-pub const DENIAL_GUIDANCE: &str = "When a tool call or command is refused for lack of permission, do not stop at once: first try to reach the same goal another way with the tools you are allowed to use (for example edit a file with the edit tool instead of `sed -i` or a shell redirect, or read it with the read tool instead of `cat`). Only when there is no other way, stop and say in one sentence what you need to be allowed to do.";
+pub const DENIAL_GUIDANCE: &str = "When a tool call or command is refused for lack of permission, do not stop at once: first try to reach the same goal another way with the tools you are allowed to use (for example edit a file with the edit tool instead of `sed -i` or a shell redirect, or read it with the read tool instead of `cat`). Only when there is no other way, stop and say in one sentence what you need to be allowed to do. Deleting files is always refused until the user allows it, and a longer command that also deletes something is refused as a whole: leave deletions out of other commands, and do them last, in a command of their own.";
+
+/// Tools that need no question when the user lets the agent run everything. A shell command can
+/// read and write files anywhere, so the file tools may too; without them the CLI refuses every
+/// file outside the project. Changing files still needs `edits`.
+pub fn free_tools(edits: bool) -> Vec<String> {
+    let mut tools = vec!["Bash", "PowerShell", "WebFetch", "WebSearch", "Read"];
+    if edits {
+        tools.extend(EDIT_TOOLS);
+    }
+    tools.into_iter().map(str::to_owned).collect()
+}
+
+const EDIT_TOOLS: [&str; 3] = ["Edit", "Write", "NotebookEdit"];
 
 /// One tool call the CLI refused.
 #[derive(Debug, Clone, PartialEq)]
@@ -25,6 +38,30 @@ impl Denial {
     /// A shell command (not a file edit or a web request).
     pub fn is_shell(&self) -> bool {
         is_shell_tool(&self.tool)
+    }
+
+    /// A change to a file with one of the edit tools.
+    pub fn is_edit(&self) -> bool {
+        EDIT_TOOLS.contains(&self.tool.as_str())
+    }
+
+    /// The same call as `other`, made again.
+    pub fn repeats(&self, other: &Denial) -> bool {
+        self.tool == other.tool && self.detail == other.detail
+    }
+
+    /// Rule to remember when the user allows everything and `free_tools` does not cover this
+    /// call: the tool, or the whole MCP server it belongs to.
+    pub fn everything_rule(&self) -> Option<String> {
+        if self.tool.is_empty() || free_tools(true).contains(&self.tool) {
+            return None;
+        }
+        let server = self
+            .tool
+            .strip_prefix("mcp__")
+            .and_then(|t| t.split_once("__"))
+            .map(|(server, _)| format!("mcp__{server}"));
+        Some(server.unwrap_or_else(|| self.tool.clone()))
     }
 
     /// Whether this call deletes something (shell commands only).
@@ -243,8 +280,22 @@ pub fn is_removal(command: &str) -> bool {
             || w == "-delete"
             || w.contains("[io.file]::delete")
             || w.contains("[io.directory]::delete")
-            || (b == "git" && words.get(i + 1).is_some_and(|n| n == "rm" || n == "clean"))
+            || (b == "git" && git_subcommand(&words[i + 1..]).is_some_and(|n| n == "clean"))
     })
+}
+
+/// The subcommand after `git`, past options like `-C <folder>` that come before it.
+fn git_subcommand(words: &[String]) -> Option<&str> {
+    let mut rest = words.iter();
+    while let Some(w) = rest.next() {
+        // `-C` and `-c` (the words are in lower case) have a value.
+        if w == "-c" {
+            rest.next();
+        } else if !w.starts_with('-') {
+            return Some(w);
+        }
+    }
+    None
 }
 
 /// Whether an allow rule such as `Bash(rm:*)` would permit removals.
@@ -271,12 +322,15 @@ pub fn removal_rules() -> Vec<String> {
 pub fn removal_rules_except(approved: &[String]) -> Vec<String> {
     let approved: Vec<String> = approved.iter().map(|c| c.to_lowercase()).collect();
     let blocks_approved = |pattern: &str| {
-        let core = pattern
-            .trim_end_matches(":*")
-            .trim_matches('*')
-            .trim()
-            .to_lowercase();
-        approved.iter().any(|c| contains_words(c, &core))
+        let pattern = pattern.trim_end_matches(":*").to_lowercase();
+        let parts: Vec<&str> = pattern
+            .split('*')
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+            .collect();
+        approved
+            .iter()
+            .any(|c| parts.iter().all(|p| contains_words(c, p)))
     };
     removal_rule_patterns()
         .into_iter()
@@ -314,8 +368,11 @@ fn removal_rule_patterns() -> Vec<(&'static str, &'static str)> {
             "Remove-Item:*",
             "* Remove-Item *",
             "ri:*",
-            "* -delete*",
+            "* -delete",
+            "* -delete *",
             "git clean:*",
+            "git -C * clean",
+            "git -C * clean *",
             "git rm:*",
             "trash:*",
             "trash-put:*",
@@ -376,6 +433,9 @@ mod tests {
             "del foo.txt",
             "sudo rm -r /tmp/x",
             "ls | xargs rm",
+            "git -C app clean -fd",
+            "git -c a.b=c --no-pager clean -f",
+            "git -C app rm a",
         ] {
             assert!(is_removal(c), "{c}");
         }
@@ -385,6 +445,8 @@ mod tests {
             "git status",
             "terraform plan",
             "echo hi",
+            "git -C clean status",
+            "git commit -m 'make clean work'",
         ] {
             assert!(!is_removal(c), "{c}");
         }
@@ -470,8 +532,37 @@ mod tests {
         assert!(!has(&left, "PowerShell(Remove-Item:*)"));
         assert!(has(&left, "Bash(rm:*)"));
         let left = removal_rules_except(&["find . -name '*.o' -delete".into()]);
-        assert!(!has(&left, "Bash(* -delete*)"));
+        assert!(!has(&left, "Bash(* -delete)") && !has(&left, "Bash(* -delete *)"));
+        assert!(has(&left, "Bash(rm:*)"));
+        let left = removal_rules_except(&["git -C app clean -fd".into()]);
+        assert!(!has(&left, "Bash(git -C * clean)") && !has(&left, "Bash(git -C * clean *)"));
+        assert!(has(&left, "Bash(git rm:*)"));
+        let left = removal_rules_except(&["make clean".into()]);
+        assert!(has(&left, "Bash(git -C * clean *)"));
         assert_eq!(removal_rules_except(&[]), all);
+    }
+
+    #[test]
+    fn allowing_everything_covers_files_and_remembers_other_tools() {
+        let rule = |tool: &str| {
+            Denial {
+                tool: tool.into(),
+                detail: String::new(),
+                tool_use_id: String::new(),
+            }
+            .everything_rule()
+        };
+        assert!(free_tools(true).contains(&"Write".to_owned()));
+        assert!(free_tools(false).contains(&"Read".to_owned()));
+        assert!(!free_tools(false).contains(&"Write".to_owned()));
+        for covered in ["Bash", "Read", "Edit", "WebFetch"] {
+            assert_eq!(rule(covered), None, "{covered}");
+        }
+        assert_eq!(
+            rule("mcp__unreal__list_toolsets").as_deref(),
+            Some("mcp__unreal")
+        );
+        assert_eq!(rule("Monitor").as_deref(), Some("Monitor"));
     }
 
     #[test]

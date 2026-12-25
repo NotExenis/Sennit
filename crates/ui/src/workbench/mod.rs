@@ -290,6 +290,9 @@ pub struct PendingApproval {
     /// The agent carried on with other tools after every refusal, so it probably found
     /// another way: saving a rule then does not re-run the turn.
     pub worked_around: bool,
+    /// The user allowed exactly this a moment ago and the CLI refused it again: it protects some
+    /// files (`.git`, `.claude`) whatever the rules say.
+    pub protected: bool,
 }
 
 /// Permission the user gave for the next turn only.
@@ -298,6 +301,8 @@ pub struct Grants {
     pub rules: Vec<String>,
     /// Removal commands the user approved for the next turn.
     pub removals: Vec<String>,
+    /// What was refused and is now allowed.
+    pub calls: Vec<agents::Denial>,
 }
 
 /// What a run was started with and cannot change: a message for other settings needs a new run.
@@ -306,6 +311,8 @@ pub struct RunSetup {
     pub account: i64,
     pub choice: models::Choice,
     pub allow_edits: bool,
+    /// What it may do without asking.
+    pub rules: Vec<String>,
     /// It may use the mouse and keyboard.
     pub computer: bool,
 }
@@ -321,6 +328,8 @@ pub struct ActiveRun {
     pub setup: RunSetup,
     /// Calls the CLI refused during this run.
     pub denied: Vec<agents::Denial>,
+    /// The refused calls this run was started to do after all.
+    pub granted: Vec<agents::Denial>,
     /// How many of `denied` the user was already asked about.
     pub asked: usize,
     /// Sends messages into the turn, when the CLI takes them (Claude).

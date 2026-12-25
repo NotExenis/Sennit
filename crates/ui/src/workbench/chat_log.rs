@@ -242,7 +242,10 @@ fn message_row(
             .child(div().flex_1().h(px(1.)).bg(theme.border))
             .into_any_element(),
         Role::Tool if !show_tools => div().into_any_element(),
-        Role::Tool => tool_line(&m.content, None, theme),
+        Role::Tool => {
+            let failed = super::chat::tool_failed(&m.content);
+            tool_line(&m.content, failed.then_some(Some(false)), theme)
+        }
         Role::User | Role::Assistant => {
             let assistant = m.role == Role::Assistant;
             let who = if assistant {

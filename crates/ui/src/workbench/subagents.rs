@@ -177,7 +177,7 @@ impl Workbench {
                 if let Some(i) = sub.tools.iter().position(|t| t.id == id) {
                     let mut tool = sub.tools.remove(i);
                     tool.ok = Some(!is_error);
-                    self.save_tools(chat, &[tool]);
+                    self.save_tools(chat, &[tool], &[]);
                 }
                 if let Some(change) = change {
                     self.apply_change(chat_id, change, window, cx);
@@ -201,7 +201,7 @@ impl Workbench {
         let Some(sub) = self.subs.remove(&chat) else {
             return;
         };
-        self.save_tools(chat, &sub.tools);
+        self.save_tools(chat, &sub.tools, &[]);
         if let Some(r) = report.filter(|r| r.trim() != sub.said.trim()) {
             self.add_sub_message(chat, Role::Assistant, &r, Some(&sub.account));
         }
@@ -221,7 +221,7 @@ impl Workbench {
             .collect();
         for chat in left {
             if let Some(sub) = self.subs.remove(&chat) {
-                self.save_tools(chat, &sub.tools);
+                self.save_tools(chat, &sub.tools, &[]);
                 self.add_sub_message(chat, Role::Note, "Stopped with its main chat", None);
             }
         }
