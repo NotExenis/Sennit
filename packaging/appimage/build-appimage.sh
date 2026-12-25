@@ -3,8 +3,8 @@
 #
 #   packaging/appimage/build-appimage.sh <binary> <version> [out-dir]
 #
-# Needs `appimagetool` on PATH (or APPIMAGETOOL pointing at it). The AppImage carries update
-# information for AppImageUpdate (delta updates the *user* starts; nothing updates by itself).
+# Needs `appimagetool` on PATH (or APPIMAGETOOL pointing at it). Updates come from
+# the app itself (docs/RELEASING.md), so no AppImageUpdate information is embedded.
 # GPU drivers, Vulkan and Wayland libraries are deliberately NOT bundled: they must match the
 # host and are loaded at run time. Build on an old distro (the CI uses Ubuntu 22.04) so the
 # glibc requirement stays low.
@@ -14,8 +14,6 @@ version="${2:?usage: build-appimage.sh <binary> <version> [out-dir]}"
 out="${3:-dist}"
 here="$(cd "$(dirname "$0")/../.." && pwd)"
 tool="${APPIMAGETOOL:-appimagetool}"
-repo_owner="${REPO_OWNER:-NotExenis}"
-repo_name="${REPO_NAME:-Sennit}"
 
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
@@ -41,9 +39,5 @@ chmod +x "$app/AppRun"
 
 mkdir -p "$out"
 file="$out/sennit-$version-x86_64.AppImage"
-ARCH=x86_64 "$tool" --no-appstream \
-  -u "gh-releases-zsync|$repo_owner|$repo_name|latest|sennit-*-x86_64.AppImage.zsync" \
-  "$app" "$file"
-# appimagetool writes the .zsync next to the AppImage (in the current directory).
-[ -f "$(basename "$file").zsync" ] && mv "$(basename "$file").zsync" "$out/"
+ARCH=x86_64 "$tool" --no-appstream "$app" "$file"
 echo "built $file"

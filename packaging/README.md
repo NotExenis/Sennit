@@ -17,8 +17,7 @@ Tag `vX.Y.Z` (it must equal `version` in `Cargo.toml`) and push the tag. CI buil
 **draft** release for you to review and publish.
 
 - **AppImage** (`appimage/build-appimage.sh`): built on Ubuntu 22.04 so the glibc requirement stays
-  low; GPU/Vulkan/Wayland libraries are not bundled (they must match the host). It embeds update
-  information for AppImageUpdate (user-started delta updates from GitHub releases).
+  low; GPU/Vulkan/Wayland libraries are not bundled (they must match the host).
   *One-time step:* CI downloads `appimagetool` 1.9.0 and checks it against
   `appimage/appimagetool.sha256`. Fill that file in once, from a download you trust:
   `curl -fsSLO https://github.com/AppImage/appimagetool/releases/download/1.9.0/appimagetool-x86_64.AppImage`
@@ -33,18 +32,23 @@ Tag `vX.Y.Z` (it must equal `version` in `Cargo.toml`) and push the tag. CI buil
   packages a debug build on every push to catch breakage before a release. The app takes `PATH` from
   the user's login shell at startup (`crates/ui/src/login_path.rs`), since apps started from Finder
   do not get it and would not find the vendor CLIs.
-- **Checksums and provenance**: `SHA256SUMS` is attached, and every asset gets a GitHub build-provenance
+- **What the release holds**: the installer, the AppImage, the dmg, and `SHA256SUMS` with its
+  signature (the app's updater needs both). Nothing else: other files go to `packages`, see below.
+- **Release notes**: `release-notes.md`, rewritten for each release; its first line names the version.
+- **Checksums and provenance**: `SHA256SUMS` is attached, and every built file gets a GitHub build-provenance
   attestation.
 
 ## Package managers (`.github/workflows/distribute.yml`)
 
 Publishing a draft release starts `distribute.yml`. It points `arch/PKGBUILD`, `../bucket/sennit.json`
 (Scoop), `flatpak/io.github.NotExenis.Sennit.yml` and the AppStream metainfo at the release
-(`scripts/bump-packaging.py`, committed to `main` by the workflow), then updates the AUR, attaches a
-pacman package to the release and opens a winget pull request. Jobs whose secrets are missing are
+(`scripts/bump-packaging.py`, committed to `main` by the workflow), then updates the AUR, builds a
+pacman package and opens a winget pull request. Jobs whose secrets are missing are
 skipped with a warning. Release files used: `sennit-<v>-linux-x86_64.tar.gz` (Arch, Flatpak;
-`linux/build-tarball.sh`) and `sennit-<v>-windows-x64.zip` (Scoop). Both appear from the first
-release built after this was added.
+`linux/build-tarball.sh`) and `sennit-<v>-windows-x64.zip` (Scoop). `release.yml` builds
+them but keeps them as workflow artifacts (GitHub deletes those after 90 days); `distribute.yml` uploads
+them, and the pacman package, to one fixed pre-release tagged `packages`. Do not delete that one: the
+manifests point at it.
 
 ### One-time setup (by the maintainer)
 
@@ -52,7 +56,7 @@ release built after this was added.
   set the repository secrets `AUR_SSH_PRIVATE_KEY` (a key used only for this), `AUR_USERNAME` and
   `AUR_EMAIL`. The first push creates the package.
 - **pacman**: nothing to set up. Official Arch repositories only take packages adopted by an Arch
-  maintainer, so this is a `.pkg.tar.zst` on the release (`sudo pacman -U <url>`), next to the AUR.
+  maintainer, so this is a `.pkg.tar.zst` on the `packages` pre-release (`sudo pacman -U <url>`), next to the AUR.
 - **Scoop**: nothing to set up; this repository is the bucket (`bucket/sennit.json`).
 - **winget** (`NotExenis.Sennit`): the first version must be submitted by hand, e.g. with
   [Komac](https://github.com/russellbanks/Komac) (`komac new NotExenis.Sennit --urls <setup.exe url>

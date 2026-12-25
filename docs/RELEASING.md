@@ -36,14 +36,19 @@
 
 ## Cutting a release
 
-The namespace keeps the app's old name (`claude-ide-release`), and `release.yml` attaches copies of the
-AppImage, installer and dmg as `claude-ide-…`: versions up to 0.1.12 look for those.
+The signing namespace keeps the app's old name (`claude-ide-release`), because installed copies check for it.
 
-1. Bump `version` in `Cargo.toml`, commit, and tag it: `git tag v0.2.0 && git push origin v0.2.0`.
+A release holds the Windows installer, the AppImage, the macOS dmg, `SHA256SUMS` and `SHA256SUMS.sig`. Keep
+the last two and the file names: installed apps look for them and cannot update without them. (Versions up to
+0.1.12 look for `claude-ide-…` files, which stopped with 0.1.23: they have to be updated by hand.)
+
+1. Bump `version` in `Cargo.toml`, rewrite `packaging/release-notes.md` (its first line must name the
+   version), commit, and tag it: `git tag v0.2.0 && git push origin v0.2.0`.
 2. CI builds the AppImage, the Windows installer + zip and the macOS dmg (on an Intel machine first,
    on Apple Silicon ones only if that fails, because GitHub is often short of those), writes and signs `SHA256SUMS`, attests build
    provenance, and creates a **draft** release. A draft is invisible to the app's update check.
-3. Review the draft, then publish it. From that moment installed apps can see it.
+3. Review the draft, then publish it. From that moment installed apps can see it, and `distribute.yml`
+   updates the package managers (their files go to the `packages` pre-release).
 
 ## Rotating or losing the key
 

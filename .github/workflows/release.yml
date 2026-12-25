@@ -1,10 +1,11 @@
 name: Release
 
-# Push a tag like v0.1.0 (it must match the version in Cargo.toml). This builds an AppImage and a
-# tarball for Linux, an installer and a portable zip for Windows and a dmg (universal, ad-hoc
-# signed) for macOS, writes SHA256SUMS, attests
-# build provenance, and creates a DRAFT GitHub release for you to review and publish by hand.
-# Publishing it starts distribute.yml (AUR, pacman package, Scoop, winget; Flathub follows by itself).
+# Push a tag like v0.1.0 (it must match the version in Cargo.toml). This builds an AppImage for
+# Linux, an installer for Windows and a dmg (universal, ad-hoc signed) for macOS, writes and signs
+# SHA256SUMS, attests build provenance, and creates a DRAFT GitHub release for you to review and
+# publish by hand. The release holds only those three files and the signed checksums, which the
+# app's updater needs. The tarball and the zip for package managers are built here too, but stay
+# workflow artifacts until publishing starts distribute.yml (AUR, pacman package, Scoop, winget).
 on:
   push:
     tags: ['v*']
@@ -33,6 +34,10 @@ jobs:
             echo "::error::tag ${GITHUB_REF_NAME} does not match Cargo.toml version ${cargo_version}"
             exit 1
           fi
+          if [ "$(head -1 packaging/release-notes.md)" != "<!-- ${cargo_version} -->" ]; then
+            echo "::error::packaging/release-notes.md is not about ${cargo_version} (see its first line)"
+            exit 1
+          fi
 
   linux:
     name: AppImage (Linux)
@@ -46,7 +51,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y build-essential pkg-config clang libxkbcommon-dev libxkbcommon-x11-dev \
             libwayland-dev libx11-xcb-dev libxcb1-dev libfontconfig1-dev libvulkan-dev \
-            desktop-file-utils zsync
+            desktop-file-utils
       - run: rustup show
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --release --locked -p ui
@@ -163,18 +168,7 @@ jobs:
           else
             echo "::warning::no macOS machine finished a build, so this release has no dmg"
           fi
-      # 0.1.12 and older look for updates under the app's old name. Copies, so they are in the
-      # signed checksums too. Drop this step once nobody updates from those versions any more.
-      - name: Copies under the old name
-        env:
-          VERSION: ${{ needs.version.outputs.version }}
-        run: |
-          cd assets
-          for f in "sennit-$VERSION-x86_64.AppImage" "sennit-$VERSION-x86_64.AppImage.zsync" \
-            "sennit-$VERSION-windows-x64-setup.exe" "sennit-$VERSION-macos-universal.dmg"; do
-            [ -f "$f" ] || { echo "::warning::no $f to copy"; continue; }
-            cp "$f" "claude-ide-${f#sennit-}"
-          done
+      # Also covers the tarball and the zip, so distribute.yml can check them against this list.
       - name: Checksums
         run: cd assets && sha256sum * > SHA256SUMS && cat SHA256SUMS
       - name: Sign the checksums (the app only installs updates signed with this key)
@@ -200,8 +194,21 @@ jobs:
         with:
           subject-path: 'assets/*'
       - name: Create the draft release
-        uses: softprops/action-gh-release@v2
-        with:
-          draft: true
-          generate_release_notes: true
-          files: assets/*
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          tail -n +2 packaging/release-notes.md > "$RUNNER_TEMP/notes.md"
+          previous=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name || true)
+          if [ -n "$previous" ]; then
+            printf '\n**All changes**: https://github.com/%s/compare/%s...v%s\n' \
+              "$GITHUB_REPOSITORY" "$previous" "$VERSION" >> "$RUNNER_TEMP/notes.md"
+          fi
+          # Only what people download, plus the signed checksums the updater looks for by name.
+          files=("assets/sennit-$VERSION-windows-x64-setup.exe" "assets/sennit-$VERSION-x86_64.AppImage")
+          dmg="assets/sennit-$VERSION-macos-universal.dmg"
+          if [ -f "$dmg" ]; then files+=("$dmg"); fi
+          files+=(assets/SHA256SUMS)
+          if [ -f assets/SHA256SUMS.sig ]; then files+=(assets/SHA256SUMS.sig); fi
+          gh release create "v$VERSION" --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
+            --title "Sennit $VERSION" --notes-file "$RUNNER_TEMP/notes.md" "${files[@]}"

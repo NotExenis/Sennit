@@ -61,6 +61,6 @@ modules:
           type: json
           url: https://api.github.com/repos/NotExenis/Sennit/releases/latest
           version-query: .tag_name | sub("^v"; "")
-          url-query: .assets[] | select(.name == "sennit-" + $version + "-linux-x86_64.tar.gz") | .browser_download_url
+          url-query: '"https://github.com/NotExenis/Sennit/releases/download/packages/sennit-" + $version + "-linux-x86_64.tar.gz"'
       - type: file
         path: host-run

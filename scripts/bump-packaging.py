@@ -15,6 +15,8 @@ import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 REPO = "https://github.com/NotExenis/Sennit"
+# distribute.yml uploads the tarball and the zip here, to keep them off the release itself.
+FILES = f"{REPO}/releases/download/packages"
 PKGBUILD = ROOT / "packaging/arch/PKGBUILD"
 SCOOP = ROOT / "bucket/sennit.json"
 FLATPAK = ROOT / "packaging/flatpak/io.github.NotExenis.Sennit.yml"
@@ -41,14 +43,16 @@ def main():
     if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", date):
         sys.exit(f"bump-packaging: bad date {date!r}")
 
-    tarball = f"{REPO}/releases/download/v{version}/sennit-{version}-linux-x86_64.tar.gz"
-    zipfile = f"{REPO}/releases/download/v{version}/sennit-{version}-windows-x64.zip"
+    tarball = f"{FILES}/sennit-{version}-linux-x86_64.tar.gz"
+    zipfile = f"{FILES}/sennit-{version}-windows-x64.zip"
 
     text = PKGBUILD.read_text()
     old_ver = re.search(r"^pkgver=(.*)$", text, re.M)
     text = sub_once(r"^pkgver=.*$", f"pkgver={version}", text, "pkgver")
     if not old_ver or old_ver.group(1) != version:
         text = sub_once(r"^pkgrel=.*$", "pkgrel=1", text, "pkgrel")
+    source = f"{FILES}/sennit-${{pkgver}}-linux-x86_64.tar.gz"
+    text = sub_once(r"^source=\(.*\)$", f'source=("{source}")', text, "source")
     text = sub_once(r"^sha256sums=\(.*\)$", f"sha256sums=('{linux_sha}')", text, "sha256sums")
     PKGBUILD.write_text(text)
 
@@ -61,7 +65,7 @@ def main():
     scoop["bin"] = [["sennit.exe", "sennit"]]
     scoop["shortcuts"] = [["sennit.exe", "Sennit"]]
     scoop["autoupdate"]["architecture"]["64bit"]["url"] = (
-        f"{REPO}/releases/download/v$version/sennit-$version-windows-x64.zip"
+        f"{FILES}/sennit-$version-windows-x64.zip"
     )
     SCOOP.write_text(json.dumps(scoop, indent=4) + "\n")
 

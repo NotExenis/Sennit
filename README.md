@@ -173,7 +173,7 @@ The AI command-line tools are not included: install and sign in to `claude`, `cu
 | | Command |
 |---|---|
 | Arch Linux (AUR) | `yay -S sennit-bin` (or `paru -S sennit-bin`) |
-| Arch Linux (pacman, no AUR helper) | `sudo pacman -U <url of sennit-bin-*.pkg.tar.zst from the release>` |
+| Arch Linux (pacman, no AUR helper) | `sudo pacman -U <url>`, with the url of the newest `.pkg.tar.zst` from [the package files](https://github.com/NotExenis/Sennit/releases/tag/packages) |
 | Flatpak (Flathub) | `flatpak install flathub io.github.NotExenis.Sennit` (once accepted on Flathub) |
 | Windows (winget) | `winget install NotExenis.Sennit` (once accepted in winget) |
 | Windows (Scoop) | `scoop bucket add sennit https://github.com/NotExenis/Sennit` then `scoop install sennit` |
@@ -185,15 +185,13 @@ updated through that package manager, not from inside the app.
 Or download from the [Releases](https://github.com/NotExenis/Sennit/releases) page (verify the
 file against `SHA256SUMS`; releases also carry GitHub build-provenance attestations):
 
-- **Linux**: `sennit-<version>-x86_64.AppImage` (`claude-ide-…` up to 0.1.12). `chmod +x` it
+- **Linux**: `sennit-<version>-x86_64.AppImage`. `chmod +x` it
   and run it. For the icon in your taskbar, run it once from the AppImage menu entry of your
-  launcher or use `packaging/linux/install-desktop.sh`. Delta updates are available with
-  [AppImageUpdate](https://github.com/AppImage/AppImageUpdate) if you want them; nothing updates
-  by itself.
+  launcher or use `packaging/linux/install-desktop.sh`.
 - **Windows** (**untested**, please report what breaks): `sennit-<version>-windows-x64-setup.exe`
   (installs for your user, no administrator rights). The builds are **not code-signed yet**, so
   Windows SmartScreen will warn ("unrecognized app"): choose *More info* -> *Run anyway*, or build from
-  source. A portable `sennit-<version>-windows-x64.zip` is attached as well.
+  source.
 - **macOS** (**untested**, please report what breaks; macOS 11 or newer, Apple Silicon and Intel):
   `sennit-<version>-macos-universal.dmg`. Open it and drag Sennit to Applications. The app is
   **not signed with an Apple Developer ID or notarized yet**, so macOS blocks the first launch: open it
