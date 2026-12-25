@@ -2,24 +2,19 @@
 
 Working notes on where the project is going. Not a promise.
 
-## Before a first public release
+## Platforms and releases
 
-- **Name:** Sennit (`sennit` for the program, files and developer variables). `claude-ide`, the
-  name up to 0.1.12, remains only where existing installs need it: their data folder, the signing
-  namespace and copies of the release files. Drop the copies once nobody updates from 0.1.12.
-- **Windows**: run the UI and fix what breaks (it type-checks but has not been run); installer
-  and code signing; app icon; ConPTY terminal polish; decide how to ship remote work without
-  OpenSSH multiplexing (a persistent `ssh` process speaking a small protocol would fix it).
-- **macOS**: build the UI, platform shortcuts (Cmd), `macFUSE`/`sshfs` handling, signing and
-  notarization.
-- CI on all three systems (workflow in `.github/workflows`), release packages with
-  `THIRD_PARTY_LICENSES.txt` (done: AppImage + Windows installer; macOS `.app` later).
+- **Old name:** `claude-ide`, the name up to 0.1.12, remains only where existing installs need it: their
+  data folder, the signing namespace and copies of the release files. Drop the copies once nobody
+  updates from 0.1.12.
+- **Windows**: CI builds and tests it and releases have an installer, but nobody has reported using the
+  app there: run the UI and fix what breaks; ConPTY terminal polish; decide how to ship remote work
+  without OpenSSH multiplexing (a persistent `ssh` process speaking a small protocol would fix it).
+- **macOS**: CI builds and tests it and releases have a universal dmg, also untried by hand: platform
+  shortcuts, `macFUSE`/`sshfs` handling, the in-app update.
 - **Code signing**: Windows (a free option for open source is SignPath Foundation; otherwise
-  Azure Trusted Signing) and macOS notarization. Until then installers show SmartScreen warnings.
+  Azure Trusted Signing) and macOS notarization. Until then installers show warnings.
 - **Pin CI actions to commit SHAs** (they use version tags now) and add `cargo deny` / dependency review.
-- **Updates stay user-driven.** Possible later: an in-app "download and verify" flow that checks a
-  signature (not just a hash) before running an installer, still only for tagged releases and only
-  when the user clicks. Never from a branch or commit.
 
 ## Product
 

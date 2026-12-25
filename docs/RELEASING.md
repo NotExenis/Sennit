@@ -40,8 +40,8 @@ The namespace keeps the app's old name (`claude-ide-release`), and `release.yml`
 AppImage, installer and dmg as `claude-ide-…`: versions up to 0.1.12 look for those.
 
 1. Bump `version` in `Cargo.toml`, commit, and tag it: `git tag v0.2.0 && git push origin v0.2.0`.
-2. CI builds the AppImage, the Windows installer + zip and the macOS dmg (on three kinds of Mac machine at once,
-   because GitHub is often short of them; the release takes one), writes and signs `SHA256SUMS`, attests build
+2. CI builds the AppImage, the Windows installer + zip and the macOS dmg (on an Intel machine first,
+   on Apple Silicon ones only if that fails, because GitHub is often short of those), writes and signs `SHA256SUMS`, attests build
    provenance, and creates a **draft** release. A draft is invisible to the app's update check.
 3. Review the draft, then publish it. From that moment installed apps can see it.
 

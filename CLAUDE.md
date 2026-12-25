@@ -1,44 +1,88 @@
 # CLAUDE.md
 
-Guidance for AI coding assistants (and humans) working in this repository. If an untracked, local `HANDOFF.md` exists, read it at the start of a session and update it before you finish; it is a private notes file and is not part of the project.
+Guidance for AI coding assistants (and humans) working in this repository.
 
 ## Project
 
-A lightweight, clean-looking, native Rust code editor (VS Code-like) with a built-in AI chat panel. It lets you register **multiple paid accounts** (several Claude subscriptions, a Cursor subscription, openai), pick which one to use per chat, and keep **one shared chat history** across all of them.
+**Sennit** is a lightweight, clean-looking, native Rust code editor (VS Code-like) with a built-in AI chat panel. It lets you register **multiple paid accounts** (several Claude subscriptions, a Cursor subscription, OpenAI), pick which one to use per chat, and keep **one shared chat history** across all of them.
 
 Core constraint: **no API keys and no direct calls to vendor HTTP APIs.** All AI access goes through the vendors' official CLIs run as subprocesses, each with its own isolated config/auth directory per account.
 
+The app was called `claude-ide` up to 0.1.12. The old name stays only where existing installs need it (data folder, signing namespace, release file copies); do not use it for anything new.
+
+## Session workflow
+
+1. If a local `HANDOFF.md` exists, read it first: private, untracked notes with the working agreement, current state and gotchas. Git worktrees do not have it; look in the main checkout. Where it differs from this section (for example on when to commit), it wins.
+2. Read the section of `docs/ARCHITECTURE.md` for the part you will change, not the whole file.
+3. Keep to the task; ask before expanding scope or changing a "decided" item below.
+4. Before finishing, run fmt, clippy and the tests (see Commands), and update the docs your change touches (see Where things go).
+5. Do not commit unless asked. Never bump the version, tag or release unless asked.
+6. Commit messages: a plain sentence saying what changes for the user, details in the body. No AI co-author trailer and no "Generated with" line in commits or pull requests, even if your tool adds them by default.
+7. In your summary, say what you ran in the real app and what you only compiled or unit-tested.
+
+## Commands
+
+```
+cargo run -p ui                                          # debug build
+cargo test --workspace
+cargo test -p ui matcher                                 # one crate, tests matching a name
+cargo fmt --all
+cargo clippy --workspace --all-targets -- -D warnings
+```
+
+- Never run a test copy of the app on the real data: set `XDG_DATA_HOME` to a scratch folder first (Linux). The real data folder holds the accounts' logins.
+- `cargo clippy` does not rebuild the program; run `cargo build -p ui` before starting `target/debug/ui` directly.
+- Debug builds take `SENNIT_*` environment variables to open a given screen, file or chat at startup: `git grep SENNIT_ crates/ui`.
+- Tests that need a real CLI or server are `#[ignore]`d and explain in the file how to run them. Those with a real account use up its limits: ask first.
+
 ## Stack (decided)
 
-- **Language:** Rust (stable, edition 2021 or newer).
-- **UI:** **gpui** via the `gpui-kit` crate (gpui + gpui-component: editor, markdown, tabs, resizable panes). Chosen over iced for polish and editor quality. **Requires a nightly toolchain**, pinned in `rust-toolchain.toml` (gpui 0.3 uses an unstable std feature). Do not switch UI frameworks again without asking.
-- **Async/process:** `tokio`, `tokio::process` for subprocess streams. `portable-pty` only if a CLI needs a real PTY.
+- **Language:** Rust, edition 2021, on the **nightly** pinned in `rust-toolchain.toml` (gpui 0.3 uses an unstable std feature).
+- **UI:** **gpui** via the `gpui-kit` crate (gpui + gpui-component: editor, markdown, tabs, resizable panes). Depend on `gpui-kit` only, never on `gpui` directly. Do not switch UI frameworks without asking.
+- **Async/process:** `tokio`, `tokio::process` for subprocess streams.
 - **Storage:** `rusqlite` (bundled SQLite), single DB file in the platform data dir (`directories` crate).
-- **Serialization:** `serde`, `serde_json`.
-- **Errors/logging:** `thiserror` in libraries, `anyhow` in the app binary, `tracing` for logs.
-- **Terminal:** `portable-pty` + `vt100` in the `terminal` crate. **LSP:** the `lsp` crate with `lsp-types`; only servers already installed are started, never downloaded.
+- **Terminal:** `portable-pty` + `vt100`. **LSP:** `lsp-types`; only servers already installed are started, never downloaded.
+- **Errors:** `thiserror` in the library crates; `Result<_, String>` with a message for the user in `ui` (`anyhow` only where a gpui-component trait asks for it).
+- **Logging:** there is no logging crate. What the user should know goes into the UI (toast, note in the chat); `eprintln!` is for developers.
 
 ## Workspace layout
 
 ```
-sennit/
-  Cargo.toml            # workspace
-  crates/
-    store/              # SQLite schema, migrations, accounts + chat history. No UI, no process code.
-    agents/             # AgentBackend trait + Claude, Cursor and Codex CLI adapters, event parsing. No UI.
-    remote/             # (M7, S1/S2 built) SSH hosts, connection multiplexing, remote file ops. No UI.
-    skills/             # skill parsing/validation, bundled skills (bundled/<name>/SKILL.md), folder import, per-account sync. No UI.
-    extensions/         # (M9) extension packages: manifest, install-time checks, sandboxed WASM runtime (wasmi), snippets/theme validation. No UI.
-    desktop/            # screen control for the agent: MCP server over stdio, screenshots, mouse, keyboard. No UI.
-    voice/              # microphone, speech recognition on this computer (whisper.cpp), reading aloud. No UI.
-    lsp/                # language server client: installed servers only, JSON-RPC over stdio, document sync. No UI.
-    terminal/           # shell in a PTY (portable-pty) + VT emulator (vt100), snapshots of the screen. No UI.
-    ui/                 # gpui binary: the whole frontend (workbench views, editor, chat, accounts)
-  docs/PLAN.md          # roadmap and milestones
-  CLAUDE.md
+crates/
+  store/        SQLite schema, migrations, accounts + chat history. No process code.
+  agents/       AgentBackend trait + Claude, Cursor and Codex CLI adapters, event parsing.
+  remote/       SSH hosts, connection multiplexing, remote file ops, sshfs mounts.
+  skills/       skill parsing/validation, bundled skills (bundled/<name>/SKILL.md), import, per-account sync.
+  extensions/   extension packages: manifest, install-time checks, sandboxed WASM runtime (wasmi).
+  desktop/      screen control for the agent: MCP server over stdio, screenshots, mouse, keyboard.
+  voice/        microphone, speech recognition on this computer, reading aloud.
+  lsp/          language server client: JSON-RPC over stdio, document sync.
+  terminal/     shell in a PTY + VT emulator, snapshots of the screen.
+  ui/           the gpui program: src/*.rs is mostly logic without views, src/workbench/ the state and views.
+extensions-sdk/ separate workspace (wasm32), not part of `cargo test --workspace`
+packaging/      AppImage, Windows installer, macOS, Flatpak, AUR, winget (packaging/README.md)
+docs/           ARCHITECTURE, DEPENDENCIES, EXTENSIONS, RELEASING, ROADMAP
 ```
 
-Dependency direction: `ui -> desktop`, `ui -> voice`, `ui -> lsp`, `ui -> extensions`, `ui -> agents`, `ui -> store`, `ui -> skills`, `ui -> terminal`. `agents` and `store` must never depend on gpui or any UI crate.
+`ui` depends on all the others, and `lsp` on `agents` (finding and starting programs). Nothing else depends on another crate here, and only `ui` may depend on gpui.
+
+Nearly every module starts with a `//!` line saying what it is for: `git grep -n -m1 '^//!' crates/ui/src` is a quick index.
+
+## Where things go
+
+| To change or add | Go to |
+|---|---|
+| A setting | One line in the registry in `ui/src/settings.rs`; the settings page draws it. Read it with `self.settings.bool("key")` and the like |
+| A command or shortcut | Action + `on_action` in `ui/src/workbench/` (example: `FormatDocument` in `editor_cmds.rs`), then an entry in `COMMANDS` in `ui/src/keymap.rs` and one in `workbench/palette.rs` |
+| A database column | In `store/src/lib.rs`: the `CREATE TABLE` for new databases **and** a check in `migrate` for existing ones, with a test that starts from the old table |
+| Something a CLI reports | Variant in `agents/src/event.rs`, parsing in that provider's module with a fixture, handling in `on_agent_event` in `ui/src/workbench/chat.rs` |
+| Model and effort lists | `agents/src/models.rs` (written by hand from the vendors' pages; goes stale) |
+| A provider's CLI | Its module in `agents/src/`, routed in `ui/src/provider.rs` |
+| Colors, shared small widgets | `ui/src/theme.rs`, `ui/src/widgets.rs` |
+| Something new in the chat log | `workbench/chat_log.rs`: it is a cached view, so also add it to the fingerprint or it will not redraw |
+| How a part works | The matching section of `docs/ARCHITECTURE.md` |
+| Something users notice | `README.md`; known limits and plans in `docs/ROADMAP.md` |
+| A new crate | Its reason in `docs/DEPENDENCIES.md` |
 
 ## Architecture rules
 
@@ -49,64 +93,34 @@ Dependency direction: `ui -> desktop`, `ui -> voice`, `ui -> lsp`, `ui -> extens
 5. **Provider abstraction:** everything provider-specific lives behind `trait AgentBackend` in `crates/agents`. It emits a provider-neutral `AgentEvent` stream (text delta, tool call, tool result, diff/edit, usage/rate-limit notice, error, done). The UI only sees `AgentEvent`.
 6. **CLI output is unstable.** Parse defensively: unknown event types are logged and ignored, never panic. Keep parsers isolated in one module per provider with fixture-based tests from recorded real output.
 7. **No automatic account rotation to evade rate limits.** Switching accounts is always an explicit user action. Do not build "auto-rotate on limit" without asking, as it may violate vendor terms.
-8. **UI thread never blocks.** All I/O (file, DB, subprocess) is async or on worker threads and reports back through gpui's `cx.spawn` / entity updates. The `agents` crate uses tokio: run a tokio runtime on its own thread and bridge events into gpui over a channel; never block gpui's executor on tokio and never call gpui from tokio threads.
-
-9. **SSH (M7):** use the system `ssh`/`sftp` binaries only. Never read, copy, store, or log private keys, passphrases, or passwords; never edit `known_hosts` or `~/.ssh/config` (read-only parsing is fine). Anything interactive (password, passphrase, host-key confirmation) happens in a real terminal pane, not in our own dialog. Remote saves must be atomic and conflict-checked.
+8. **UI thread never blocks.** All I/O (file, DB, subprocess) is async or on worker threads and reports back through gpui's `cx.spawn` / entity updates. The `agents` crate uses tokio, which has its own runtime in `ui/src/bridge.rs`: use `bridge::run` (or `bridge::enter`), never block gpui's executor on tokio and never call gpui from tokio threads. Known exception: small SQLite calls still run on the UI thread; do not add slow ones.
+9. **SSH (M7):** use the system `ssh`/`sshfs` binaries only. Never read, copy, store, or log private keys, passphrases, or passwords; never edit `known_hosts` or `~/.ssh/config` (read-only parsing is fine). Anything interactive (password, passphrase, host-key confirmation) happens in a real terminal pane, not in our own dialog. Remote saves must be atomic and conflict-checked.
 10. **Skills (M8):** a skill is a folder with `SKILL.md`. Bundled skills are written by us and embedded in the binary; do not copy third-party skill text without checking its license. Sync skills into each account's own config dir, track what the app installed, and never overwrite or delete anything it did not install. Imported skills are user-initiated and shown before they are enabled.
 11. **Extensions (M9):** extension code only ever runs as WebAssembly inside the `extensions` crate's sandbox (wasmi, fuel + memory limits, fresh instance per call). A module may import only the `ide` host functions, each gated by a permission the manifest declared and the user approved at install; the host re-checks on every call and applies effects (editor insert, file writes) itself, inside the open local folder only. No network, no processes, no WASI, ever. Never run extension code natively or load native libraries. Install-time checks (manifest, file allow-list, module import audit, content validation) and the SHA-256 re-check at load are security boundaries: keep them strict and covered by tests. Only manifest-referenced files are copied from an extension folder. `extensions-sdk/` is a separate workspace for `wasm32-unknown-unknown` (`rustup target add wasm32-unknown-unknown`), not part of `cargo test --workspace`; its example's `ext.wasm` is committed because the crate's end-to-end tests run it (`extensions-sdk/build-example.sh` rebuilds it).
 12. **Computer use:** screen control is off by default, switched on by the user per chat (or for the floating assistant, until it is closed) after a clear question, never saved, held by one chat at a time, and always shown with a Stop button while it is on. Stopping must end it at once (the server exits when its input closes, and lets go of held keys and buttons). Use the system's own permission dialogs (Wayland: xdg-desktop-portal); never work around them. No shell, file or network tools in that server; it may open an installed program or a web address by name. The quick assistant (`agents::pilot`) asks the user before pressing anything named like sending, deleting or paying: keep that check in the app, not only in the prompt. Screenshots go to the CLI only: never store or log them.
 13. **Voice:** speech is recognized on this computer; recordings stay in memory and are never saved, logged or sent. The microphone is open only between the user's two presses, or in a conversation the user started with the floating assistant (it closes after each sentence and ends by itself when nobody speaks; it reopens after the reply only if the user switched `assistant_listen` on, which is off by default); always visibly so. No wake word, no listening in the background. Replies are read aloud only by the system's own voice. `.cargo/config.toml` keeps the speech engine from tuning itself to the building computer: do not remove it.
 
-## Dependencies added for voice (justification)
-`whisper-rs` (whisper.cpp, about 2 MB; needs `cmake` and a C++ compiler to build), `whisper-rs-sys` (already in the tree through it; pinned exactly, because `crates/voice/parakeet/` is built against its engine's headers) and `cc` as a build dependency (already in the tree; compiles Parakeet), `cpal` (microphone on macOS and Windows only; Linux runs `pw-record`, `parecord` or `arecord`, so no sound library is linked), `sha2` (already in the tree).
-
-## Dependencies added for computer use (justification)
-`enigo` (mouse and keyboard on macOS, Windows and X11), `xcap` (screenshots on macOS and Windows only; on Linux it would link PipeWire), `ashpd` (the Wayland portals; already in the tree through gpui, keep its `async-io` feature: `tokio` would change it for gpui too), `wayland-client`/`wayland-protocols` (size of the whole desktop), `x11rb` (X11 screenshots), `global-hotkey` (the assistant's shortcut on macOS, Windows and X11: small, and three system APIs we would otherwise write by hand), `async-io`, `futures-lite`, `windows-sys`, `image`, `base64` (all already in the tree).
-
-## Dependencies added for extensions (justification)
-`wasmi` (WebAssembly interpreter: small, no JIT, fuel metering, validates modules; chosen over wasmtime for binary size and attack surface), `toml` (manifest), `sha2` (integrity hashes), `lsp-types` and `anyhow` for the UI (already in the tree through gpui-component; needed to implement its `CompletionProvider`), `serde_json` in ui (theme namespacing), `wat` as a dev-dependency (WebAssembly test modules in text form).
-
-## Dependencies added for editor features (justification)
-`lsp-types` and `serde` in `lsp` (already in the tree through gpui-component; the LSP message types), `image` in ui (pasted images: decode, scale, re-encode; image tabs read the size from the header; already in the tree through gpui, whose features include ours), `base64` in agents (images sent inline to the Claude CLI; already in the tree through `remote`).
-
-## Dependencies added for search and file style (justification)
-`regex` (project search patterns; already in the tree through gpui), `ignore` (walks folders the way git sees them, `.gitignore` rules are too subtle to write by hand; was already built for a proc macro) and `globset` (comes with `ignore`; `.editorconfig` section names) in ui.
-
 ## Code style
 
-- `cargo fmt` and `cargo clippy --all-targets -- -D warnings` must pass before finishing a task.
-- Prefer small modules and plain structs/enums over clever generics. No `unwrap()`/`expect()` outside tests and truly-impossible cases (comment why).
-- Keep dependencies minimal; justify any new crate in the PR/commit message and in the dependency list below. Watch binary size and compile time.
+- `cargo fmt` and clippy (as under Commands) must pass before finishing a task.
+- Prefer small modules and plain structs/enums over clever generics. No `unwrap()`/`expect()` outside tests and truly impossible cases (comment why).
+- Keep dependencies minimal: check first whether the tree already has a crate that does it, and give the reason for a new one in the commit message and `docs/DEPENDENCIES.md`. Watch binary size and compile time.
 - Public items in `store` and `agents` get doc comments. Do not add comments that restate the code.
+- Must build on Linux, Windows and macOS (CI does all three): anything specific to one system sits behind `cfg`, with an alternative or a clear "unavailable" elsewhere. No hardcoded `/tmp`, `$HOME` or `/bin/sh`.
 - UI: consistent spacing scale, one theme module, dark theme first, light theme second. No hardcoded colors outside `theme.rs`.
 
 ## Testing
 
 - `store`: unit tests against in-memory SQLite, including migrations.
 - `agents`: parser tests using recorded fixtures in `crates/agents/tests/fixtures/`. Scrub any personal data (emails, paths, tokens) from fixtures before committing.
-- UI: keep logic in plain functions/methods that can be tested; do not unit-test rendering. In `ui` test modules write `#[core::prelude::v1::test]` (gpui-kit's glob import shadows `#[test]`).
-- Run: `cargo test --workspace`.
+- UI: keep logic in plain functions/methods that can be tested; do not unit-test rendering. Where a test module sees `gpui_kit::*` (also through `use super::*`), write `#[core::prelude::v1::test]`: the glob import shadows `#[test]`.
+- A bug fix comes with a test that fails without it, where that is possible without rendering.
 
 ## Privacy / safety
 
 - Treat users' emails, account names, and chat contents as private. Never put them in logs at info level or above, test fixtures, commit messages, or network requests.
 - The app makes no network calls of its own. Only the vendor CLIs (and `ssh`/`git` when used) talk to the network, plus whatever the user's own installed language servers and formatters do (for example rust-analyzer running cargo, which may fetch crates). There are two exceptions. The first is the speech model for the microphone button (`voice::model`): one fixed file per model (Parakeet, or Whisper for languages it does not know; pinned revision and SHA-256) from huggingface.co through system `curl`, only after the user presses Download on a question that names the size and the host; never in the background, never again once it is there. The second is the opt-in update check in `ui/src/update.rs` (off by default, one anonymous request for the latest *release*, via system `curl`, never downloads or installs on its own). Installing happens only when the user presses "Check for updates" or "Update now" in Settings, and only after the signature and checksum verify. Do not add automatic (startup or background) downloading or installing of updates, and never update from a branch or commit.
 
-## Commands
+## gpui skills
 
-```
-cargo run -p ui
-cargo test --workspace
-cargo fmt --all
-cargo clippy --workspace --all-targets -- -D warnings
-```
-
-## Session workflow
-
-1. Read `docs/ARCHITECTURE.md` and `docs/ROADMAP.md` (and a local `HANDOFF.md` if you have one).
-2. Keep to the task; ask before expanding scope or changing a "decided" item above.
-3. Run the checks below before finishing, and update the docs your change touches.
-4. Do not commit unless asked.
-
-## Claude Code skills installed in this repo
-`.claude/skills/gpui-*` (11 skills from https://github.com/cnwzhu/gpui-skills at commit 393a3da, Apache-2.0: gpui-init, -fundamentals, -entities, -elements, -styling, -actions, -async, -patterns, -testing, -troubleshooting, -code-quality). Use them when writing gpui code. They are written for Zed-style projects: **in this repo follow this file instead where they differ** (use `cargo clippy --workspace --all-targets -- -D warnings`, not `./script/clippy`; we depend on `gpui-kit`, never on `gpui` directly; tests in `ui` use `#[core::prelude::v1::test]`). Skills are loaded when Claude Code starts, so restart the session after installing or updating them.
+The maintainer's checkout has `.claude/skills/gpui-*` (from https://github.com/cnwzhu/gpui-skills, Apache-2.0; untracked, so a fresh clone does not). They help with gpui code but are written for Zed-style projects and gpui 0.2. Where they differ, this file and the existing code win: clippy as under Commands instead of `./script/clippy`, `gpui-kit` instead of `gpui`. Skip `gpui-init`; it is for starting new projects.
