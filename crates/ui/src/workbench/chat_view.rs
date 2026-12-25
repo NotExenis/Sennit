@@ -63,13 +63,7 @@ impl Workbench {
 
         // ---- account picker ----
         let selected = self.selected;
-        let mut picker = div()
-            .w_full()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap_x_2()
-            .gap_y_1();
+        let mut picker = div().w_full().flex().flex_wrap().items_center().gap_1();
         let ready: Vec<(i64, String)> = self
             .accounts
             .iter()
@@ -86,7 +80,7 @@ impl Workbench {
             picker = picker.child(
                 Button::new("account-picker")
                     .small()
-                    .outline()
+                    .ghost()
                     .icon(Icon::new(IconName::User))
                     .label(current)
                     .dropdown_caret(true)
@@ -112,13 +106,21 @@ impl Workbench {
             .find(|r| Some(r.account.id) == self.selected && r.status == Status::Ready)
             .map(|r| r.account.provider);
         if let Some(p) = provider {
-            picker = picker.child(chip(
-                "model-chip",
-                format!("Model: {}", self.model_label(p)),
-                false,
-                &theme,
-                cx.listener(move |this, _, window, cx| this.open_model_picker(p, window, cx)),
-            ));
+            let model = match self.model_label(p) {
+                l if l == "Default" => "Default model".to_string(),
+                l => l,
+            };
+            picker = picker.child(
+                Button::new("model-picker")
+                    .small()
+                    .ghost()
+                    .label(model)
+                    .dropdown_caret(true)
+                    .tooltip("Model used for this chat")
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.open_model_picker(p, window, cx)
+                    })),
+            );
             let levels = super::models::efforts(p);
             if !levels.is_empty() {
                 let current = self.choice_for(self.current, p).effort;
@@ -165,17 +167,26 @@ impl Workbench {
                     .child("No signed-in account. Open Accounts to add one."),
             );
         }
-        // Usage sits in the same wrapping row, one piece per limit window, so a narrow
-        // panel moves it to the next line instead of squeezing it into the buttons.
-        // Hovering a figure explains it; clicking opens the `/usage` card.
+        // Usage shares the line of the buttons, so it is short: only the percentages, and one that
+        // does not fit is left out. The status bar and hovering tell when they reset; clicking
+        // opens the `/usage` card.
+        let mut used = div()
+            .flex()
+            .flex_1()
+            .flex_wrap()
+            .justify_end()
+            .min_w_0()
+            .h_4()
+            .overflow_hidden()
+            .gap_x_2();
         if let Some(eff) = self.selected.and_then(|id| self.status_label(id, now)) {
             let tip = SharedString::from(format!(
                 "{}\nClick or type /usage for all accounts.",
                 eff.details()
             ));
-            for (i, part) in eff.label().split(" · ").enumerate() {
+            for (i, part) in eff.short_label().split(" · ").enumerate() {
                 let tip = tip.clone();
-                picker = picker.child(
+                used = used.child(
                     div()
                         .id(("usage-part", i))
                         .flex_none()
@@ -341,11 +352,13 @@ impl Workbench {
                             .unwrap_or(false)
                     }),
             )
+            // What answers, then what to do: two lines that stay apart in a narrow panel.
+            .child(picker)
             .child(
                 div()
                     .flex()
-                    .items_end()
-                    .gap_2()
+                    .items_center()
+                    .gap_1()
                     .child(
                         icon_button("attach-file", IconName::Paperclip, "Attach the open file")
                             .flex_none()
@@ -369,7 +382,7 @@ impl Workbench {
                         ),
                     )
                     .children(self.computer_button(cx))
-                    .child(div().flex_1().min_w_0().child(picker))
+                    .child(used)
                     .child(
                         div()
                             .flex()

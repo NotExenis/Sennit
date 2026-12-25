@@ -114,6 +114,22 @@ impl Effective {
         format!("5h {} · 7d {}", part(self.five_hour), part(self.seven_day))
     }
 
+    /// "5h 15% · 7d 84%", where there is little room.
+    pub fn short_label(&self) -> String {
+        let bare = |w: Option<Window>| {
+            w.map(|w| Window {
+                resets_in: None,
+                ..w
+            })
+        };
+        Self {
+            five_hour: bare(self.five_hour),
+            seven_day: bare(self.seven_day),
+            ..*self
+        }
+        .label()
+    }
+
     /// The most-used window, for messages like "92% of the 5-hour limit".
     pub fn worst(&self) -> Option<(&'static str, Window)> {
         match (self.five_hour, self.seven_day) {
@@ -239,6 +255,7 @@ mod tests {
             1_000,
         );
         assert_eq!(e.label(), "5h 15% (2h 10m) · 7d 84% (1d 5h)");
+        assert_eq!(e.short_label(), "5h 15% · 7d 84%");
         let mut r = rec(0.0, 0.47, 0, 0, "allowed");
         r.five_hour_resets_at = None;
         r.seven_day_resets_at = None;
