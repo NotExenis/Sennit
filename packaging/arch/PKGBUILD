@@ -3,7 +3,7 @@
 # scripts/bump-packaging.py) when a release is published; the same file builds the
 # .pkg.tar.zst on the `packages` pre-release (`sudo pacman -U <url>`).
 pkgname=sennit-bin
-pkgver=0.1.22
+pkgver=0.1.23
 pkgrel=1
 pkgdesc='Native code editor with an AI chat that uses your Claude, Cursor and OpenAI CLI subscriptions'
 arch=('x86_64')
@@ -18,8 +18,8 @@ optdepends=('claude-code: Claude accounts'
 provides=('sennit')
 conflicts=('sennit')
 options=('!strip' '!debug')
-source=("https://github.com/NotExenis/Sennit/releases/download/v${pkgver}/sennit-${pkgver}-linux-x86_64.tar.gz")
-sha256sums=('76274adefa994137c18ed479a20de9bc4853cba3760288e2a5ecc15fff38cb57')
+source=("https://github.com/NotExenis/Sennit/releases/download/packages/sennit-${pkgver}-linux-x86_64.tar.gz")
+sha256sums=('ce2111eb8aca41c9029550dbbd2cdf5ac7d0b7c0a55081f14c68c94d1ac180ef')
 
 package() {
   cd "sennit-${pkgver}"
