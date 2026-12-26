@@ -82,6 +82,7 @@ Nearly every module starts with a `//!` line saying what it is for: `git grep -n
 | Something new in the chat log | `workbench/chat_log.rs`: it is a cached view, so also add it to the fingerprint or it will not redraw |
 | How a part works | The matching section of `docs/ARCHITECTURE.md` |
 | Something users notice | `README.md`; known limits and plans in `docs/ROADMAP.md` |
+| Something bigger users notice | Also the pop-up after an update: `RELEASES` in `ui/src/whats_new.rs` (see Release notes in the app) |
 | A new crate | Its reason in `docs/DEPENDENCIES.md` |
 
 ## Architecture rules
@@ -99,6 +100,16 @@ Nearly every module starts with a `//!` line saying what it is for: `git grep -n
 11. **Extensions (M9):** extension code only ever runs as WebAssembly inside the `extensions` crate's sandbox (wasmi, fuel + memory limits, fresh instance per call). A module may import only the `ide` host functions, each gated by a permission the manifest declared and the user approved at install; the host re-checks on every call and applies effects (editor insert, file writes) itself, inside the open local folder only. No network, no processes, no WASI, ever. Never run extension code natively or load native libraries. Install-time checks (manifest, file allow-list, module import audit, content validation) and the SHA-256 re-check at load are security boundaries: keep them strict and covered by tests. Only manifest-referenced files are copied from an extension folder. `extensions-sdk/` is a separate workspace for `wasm32-unknown-unknown` (`rustup target add wasm32-unknown-unknown`), not part of `cargo test --workspace`; its example's `ext.wasm` is committed because the crate's end-to-end tests run it (`extensions-sdk/build-example.sh` rebuilds it).
 12. **Computer use:** screen control is off by default, switched on by the user per chat (or for the floating assistant, until it is closed) after a clear question, never saved, held by one chat at a time, and always shown with a Stop button while it is on. Stopping must end it at once (the server exits when its input closes, and lets go of held keys and buttons). Use the system's own permission dialogs (Wayland: xdg-desktop-portal); never work around them. No shell, file or network tools in that server; it may open an installed program or a web address by name. The quick assistant (`agents::pilot`) asks the user before pressing anything named like sending, deleting or paying: keep that check in the app, not only in the prompt. Screenshots go to the CLI only: never store or log them.
 13. **Voice:** speech is recognized on this computer; recordings stay in memory and are never saved, logged or sent. The microphone is open only between the user's two presses, or in a conversation the user started with the floating assistant (it closes after each sentence and ends by itself when nobody speaks; it reopens after the reply only if the user switched `assistant_listen` on, which is off by default); always visibly so. No wake word, no listening in the background. Replies are read aloud only by the system's own voice. `.cargo/config.toml` keeps the speech engine from tuning itself to the building computer: do not remove it.
+
+## Release notes in the app
+
+After an update the app shows a small "What's new" pop-up once (`ui/src/whats_new.rs`). Every release needs an entry there; a test fails without one.
+
+- Judge what is useful to someone who uses the app: new features, changed behavior or defaults, a fix for something many people ran into. Leave out small fixes, refactors, docs, and anything only developers notice.
+- At most five items, each a short title and one or two plain sentences: what it does and where to find it. No file names, no internals.
+- Nothing worth showing? Add the entry with no items, and no pop-up appears. Do not pad it.
+- The entry is written when a release is made, from everything since the last published release (`git log <last tag>..HEAD`). `packaging/release-notes.md` stays the longer version.
+- If a release build failed and the version is bumped again, rename the entry instead of adding one: nobody got the failed version.
 
 ## Code style
 

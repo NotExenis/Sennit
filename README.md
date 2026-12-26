@@ -214,7 +214,8 @@ If one exists, **Update now** downloads it, but installs it only if the release'
 a valid signature from the project's release key (built into the app) and the download matches its
 checksum; otherwise it is discarded and your installed copy is untouched. It works for the AppImage
 (replaced in place, then "Restart now") and on Windows (runs the verified installer). Other installs
-get a link to the release page. Details and the maintainer setup: [docs/RELEASING.md](docs/RELEASING.md).
+get a link to the release page. After an update, Sennit shows the bigger changes once; Settings -> About
+shows them again. They are part of the app, so nothing is fetched for it. Details and the maintainer setup: [docs/RELEASING.md](docs/RELEASING.md).
 
 ## Build and run
 

@@ -203,6 +203,13 @@ right. Both show the same chats and use the same parts (`view_chat`, `view_sideb
 - Everything works in the Agent view, side bar, pages and terminal included. Only a file that really
   opened goes to the editor (`leave_agent_view`, called where its tab is made). Editor commands and the keyboard never reach a file out of sight.
 
+### What's new after an update
+
+`ui/whats_new.rs` holds the notes of each release, compiled in. At startup `take_unseen` compares the
+running version with the setting `seen_version` and returns the notes in between, then stores the
+version, so they come once. Without that setting, a database with accounts or a saved session is an install
+from before 0.1.24 (current notes only), and an empty one is a first start (nothing shown).
+
 ### Stopped replies and errors
 
 A reply that is stopped, or that the app closes on, ends in `Workbench::cut_off`: it stores the session

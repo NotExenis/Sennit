@@ -1,4 +1,4 @@
-<!-- 0.1.23 -->
+<!-- 0.1.24 -->
 | Your system | Download |
 |---|---|
 | Windows | the `.exe` |
@@ -7,33 +7,25 @@
 
 `SHA256SUMS` and `SHA256SUMS.sig` are for Sennit's own updater, which uses them to check a download. You don't need them.
 
-## New: Claude asks while it works
+## New: Agent view
 
-When Claude needs your permission, it now waits and shows you the exact command or file above the message box. You answer, and the same reply goes on. Before, the command was refused and you heard about it afterwards. Deleting is asked every time, even after "Allow everything". This needs a recent version of the Claude program.
+A second layout for working with AI: your chats on the left, the open chat in the middle, and the files it changed, with their diffs, on the right. Switch between **Editor** and **Agent** at the top of the window, or with Ctrl+E. Each keeps its own panels and widths, and Sennit starts in the one you closed it in.
 
-## New: Proof view
+## New: What's new after an update
 
-See which of the AI's changes your tests really notice. Click **Proof view** under "Agent changed files": Sennit takes out each change on its own, in a hidden copy of your project, and runs your test command.
+After an update, Sennit shows the bigger changes once in a small pop-up. You can read them again in Settings > About.
 
-- **Proven:** the check fails without the change.
-- **Loose:** nothing noticed that it was gone. Let the AI write a test for it, take it out, or keep it as it is.
+## Better: Proof view is stricter
 
-It needs a local git folder and a test or build command that passes. Checking uses none of your AI limits; letting the AI write a test does.
-
-## Better
-
-- **"Allow everything" now does what it says.** It also covers files outside your project and all tools of an MCP server. Changing files still needs "Agent edits on".
-- **Refused commands are shown as refused,** with a red cross instead of a green checkmark.
-- **A narrow chat is tidy again:** the controls under the message box line up, and usage is shorter.
-- **Sonnet 5.6** is in the model list.
+- **Proven** now means a test really failed without the change. A change that only stops the project from compiling is marked **build only**.
+- **Not read** is new: your check never looks at that file, so it can't say anything about it. Sennit no longer offers to take such changes out.
+- What a failed test leaves behind (a lock file, a database) no longer makes later changes look proven.
 
 ## Fixed
 
-- An `ANTHROPIC_API_KEY` set on your computer is no longer passed to Claude accounts, so it can't be billed by accident.
-- `git -C folder clean` could delete files without asking.
+- The on-screen assistant's round button no longer comes back by itself when Sennit starts.
 
 ## Good to know
 
-- "Run commands without asking" is on by default, and now also lets Claude open and change files outside your project without asking. You can turn it off in Settings.
 - Versions up to 0.1.12 can't update to this one by themselves: download it here once.
 - This was tried by hand on Linux only. Windows and macOS are built and tested automatically, so please report what breaks. macOS asks you to allow the app once: System Settings > Privacy & Security > Open Anyway.

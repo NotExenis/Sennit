@@ -31,6 +31,7 @@ mod terminal_keys;
 mod theme;
 mod update;
 mod usage;
+mod whats_new;
 mod widgets;
 mod workbench;
 mod workspace;

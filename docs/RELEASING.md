@@ -43,7 +43,8 @@ the last two and the file names: installed apps look for them and cannot update 
 0.1.12 look for `claude-ide-…` files, which stopped with 0.1.23: they have to be updated by hand.)
 
 1. Bump `version` in `Cargo.toml`, rewrite `packaging/release-notes.md` (its first line must name the
-   version), commit, and tag it: `git tag v0.2.0 && git push origin v0.2.0`.
+   version), add the bigger changes to `RELEASES` in `crates/ui/src/whats_new.rs` (the pop-up users get
+   after updating; a test fails without an entry, `CLAUDE.md` says what belongs in it), commit, and tag it: `git tag v0.2.0 && git push origin v0.2.0`.
 2. CI builds the AppImage, the Windows installer + zip and the macOS dmg (on an Intel machine first,
    on Apple Silicon ones only if that fails, because GitHub is often short of those), writes and signs `SHA256SUMS`, attests build
    provenance, and creates a **draft** release. A draft is invisible to the app's update check.

@@ -774,6 +774,13 @@ impl Workbench {
                                         })),
                                 )
                                 .child(
+                                    Button::new("whats-new").small().label("What's new").on_click(
+                                        cx.listener(|this, _, _w, cx| {
+                                            this.show_whats_new(crate::whats_new::latest(), cx)
+                                        }),
+                                    ),
+                                )
+                                .child(
                                     div()
                                         .text_sm()
                                         .text_color(theme.muted_foreground)

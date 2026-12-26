@@ -72,6 +72,7 @@ mod usage_page;
 mod voice_view;
 mod watch;
 mod welcome;
+mod whats_new;
 
 /// Wraps a scroll box that sits inside a scrolling page so the mouse wheel over it scrolls
 /// only the box. gpui hands a wheel event to every scroll container under the mouse; the
@@ -584,6 +585,8 @@ pub struct Workbench {
     /// The open settings tab: an index into the categories, then Usage, Keyboard and About.
     pub(crate) settings_tab: usize,
     pub(crate) update_status: crate::update::UpdateStatus,
+    /// The notes in the "What's new" pop-up; empty while it is closed.
+    pub(crate) whats_new: Vec<&'static crate::whats_new::Notes>,
     /// When each account's usage was last read from the account itself (unix seconds).
     pub(crate) usage_asked: HashMap<i64, i64>,
     /// Accounts whose usage is being read right now.
@@ -811,6 +814,9 @@ impl Workbench {
                 if this.recording.is_some() {
                     cx.stop_propagation();
                     this.record_key(&k, cx);
+                } else if !this.whats_new.is_empty() && k.key == "escape" {
+                    cx.stop_propagation();
+                    this.show_whats_new(Vec::new(), cx);
                 }
             })
             .ok();
@@ -1127,6 +1133,7 @@ impl Workbench {
             settings_filter,
             settings_tab: 0,
             update_status: Default::default(),
+            whats_new: Vec::new(),
             usage_asked: HashMap::new(),
             usage_fetching: Default::default(),
             limit_resets: HashMap::new(),
@@ -1401,6 +1408,7 @@ impl Workbench {
         if std::mem::take(&mut this.agent_view.active) && !with_files {
             this.enter_agent_view(window, cx);
         }
+        this.whats_new = crate::whats_new::take_unseen(&this.db, crate::update::CURRENT);
         this.start_recovery(window, cx);
         this.inspect_all_attempts(window, cx);
         let data = this.root.clone();
@@ -1678,6 +1686,7 @@ impl Render for Workbench {
             .children(self.view_model_picker(window, cx))
             .children(self.view_remote_dialog(window, cx))
             .children(self.view_ext_picker(cx))
+            .children(self.view_whats_new(window, cx))
     }
 }
 
