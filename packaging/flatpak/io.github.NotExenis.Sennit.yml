@@ -54,8 +54,8 @@ modules:
       - install -Dm644 -t /app/share/doc/sennit share/doc/sennit/*
     sources:
       - type: archive
-        url: https://github.com/NotExenis/Sennit/releases/download/packages/sennit-0.1.23-linux-x86_64.tar.gz
-        sha256: ce2111eb8aca41c9029550dbbd2cdf5ac7d0b7c0a55081f14c68c94d1ac180ef
+        url: https://github.com/NotExenis/Sennit/releases/download/packages/sennit-0.1.24-linux-x86_64.tar.gz
+        sha256: 4df388028372b4c2315174ca00011e24d2c916b12241dd7e3d665739fd684db4
         only-arches: [x86_64]
         x-checker-data:
           type: json
