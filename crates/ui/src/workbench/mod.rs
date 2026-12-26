@@ -17,6 +17,7 @@ mod change_preview;
 mod chat;
 mod chat_extras;
 mod chat_log;
+mod chat_rename;
 mod chat_tabs;
 mod chat_view;
 pub(crate) mod computer;
@@ -424,6 +425,8 @@ pub struct Workbench {
     pub(crate) sub_parents: HashMap<i64, i64>,
     /// Chats whose subagent chats are unfolded in the chat list.
     pub(crate) open_groups: HashSet<i64>,
+    /// The chat being renamed in the chat list, if one is.
+    pub(crate) renaming: Option<chat_rename::Renaming>,
     /// Commands the agent was refused, by chat; the chat asks the user what to do with them.
     pub(crate) approvals: HashMap<i64, PendingApproval>,
     /// What the user just allowed, applied to that chat's next turn only.
@@ -1027,6 +1030,7 @@ impl Workbench {
             subs: HashMap::new(),
             sub_parents,
             open_groups: HashSet::new(),
+            renaming: None,
             approvals: HashMap::new(),
             grants: HashMap::new(),
             idle_choices: HashMap::new(),

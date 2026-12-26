@@ -59,7 +59,7 @@ history** across all of them, switching explicitly whenever you like.
   command".
 - **AI chat**: streaming replies, tool-call cards, diffs and one-click revert of what the
   agent changed, several chats at once in tabs (each with its own account, draft and running
-  reply), usage meters and a Usage page in Settings (with any Claude limit resets the account holds, used through the
+  reply), chats you can rename, usage meters and a Usage page in Settings (with any Claude limit resets the account holds, used through the
   CLI's own `/limit-reset`), retry on another account, and an account switch that replays a
   condensed transcript so the new account has the context. Pick the model for each provider,
   and the effort level for Claude and OpenAI, right in the composer. Paste a screenshot or

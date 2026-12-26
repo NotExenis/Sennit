@@ -380,9 +380,13 @@ impl Workbench {
         chat: &store::Chat,
         fold: Option<(usize, bool)>,
         cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
+    ) -> AnyElement {
         let theme = cx.theme().clone();
         let id = chat.id;
+        if let Some(row) = self.view_chat_rename(chat, cx) {
+            return row;
+        }
+        let me = cx.entity().downgrade();
         let selected = self.current == Some(id) && self.screen == Screen::Workbench;
         let working = self.working_subagents(Some(id));
         let is_sub = chat.parent.is_some();
@@ -483,6 +487,15 @@ impl Workbench {
                 div()
                     .invisible()
                     .group_hover("chat-row", |s| s.visible())
+                    .flex()
+                    .child(
+                        icon_button(("rename", id as usize), IconName::Pencil, "Rename chat")
+                            .xsmall()
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.begin_chat_rename(id, window, cx)
+                            })),
+                    )
                     .child(
                         icon_button(("del", id as usize), IconName::Trash, "Delete chat")
                             .xsmall()
@@ -492,6 +505,8 @@ impl Workbench {
                             })),
                     ),
             )
+            .context_menu(move |menu, _w, _cx| super::chat_rename::chat_menu(menu, id, &me))
+            .into_any_element()
     }
 
     fn sidebar_files(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {

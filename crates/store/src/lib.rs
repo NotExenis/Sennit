@@ -503,6 +503,15 @@ impl Db {
         })
     }
 
+    /// Gives a chat another name. Its place in the list (`updated_at`) stays as it is.
+    pub fn rename_chat(&self, chat_id: i64, title: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE chats SET title = ?2 WHERE id = ?1",
+            params![chat_id, title],
+        )?;
+        Ok(())
+    }
+
     /// The project a chat belongs to, if it has one.
     pub fn chat_folder(&self, chat_id: i64) -> Result<Option<String>> {
         let mut stmt = self
@@ -1266,6 +1275,25 @@ mod tests {
         );
         assert_eq!(db.session_use(chat.id, a.id, "/w").unwrap(), None);
         assert!(db.chat_options().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_renamed_chat_keeps_its_place_in_the_list() {
+        let db = Db::open_in_memory().unwrap();
+        let old = db.create_chat("old").unwrap();
+        let new = db.create_chat("new").unwrap();
+        db.conn
+            .execute(
+                "UPDATE chats SET updated_at = 1 WHERE id = ?1",
+                params![old.id],
+            )
+            .unwrap();
+        db.rename_chat(old.id, "it's renamed").unwrap();
+        let chats = db.list_chats().unwrap();
+        let titles: Vec<_> = chats.iter().map(|c| c.title.as_str()).collect();
+        assert_eq!(titles, ["new", "it's renamed"]);
+        assert_eq!(db.search_chats("renamed").unwrap()[0].id, old.id);
+        assert_eq!(db.chat_title(new.id).unwrap().as_deref(), Some("new"));
     }
 
     #[test]

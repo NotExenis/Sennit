@@ -45,6 +45,7 @@ impl Workbench {
         self.changes.remove(&id);
         self.proofs.forget(id);
         self.unread.remove(&id);
+        self.renaming.take_if(|r| r.chat == id);
         let _ = self.db.delete_chat(id);
         self.refresh_chats(cx);
     }

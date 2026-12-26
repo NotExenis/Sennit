@@ -186,6 +186,9 @@ them; without a folder it shows all. A chat of another local project keeps worki
 (`other_folder_of`), also when it is opened or its queued messages are sent while another one is open.
 Chats from before the column got the folder their agent last worked in.
 
+A chat's title is the start of its first message and is only written then, so a name the user gives it
+(`workbench/chat_rename.rs`) stays. Renaming does not move the chat in the list.
+
 ### Agent view
 
 The window has two arrangements, switched in the title bar or with Ctrl+E: the editor with its docked
