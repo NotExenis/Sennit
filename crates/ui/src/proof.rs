@@ -4,7 +4,7 @@
 //!
 //! UI-free, and `run` and `clean_up` block: call them off the UI thread.
 
-use crate::attempts;
+use crate::attempts::{self, CheckResult};
 use agents::Hunk;
 use std::collections::HashSet;
 use std::fs::File;
@@ -54,11 +54,26 @@ const BROKEN: &str = "]}) broken on purpose by Sennit\n";
 
 /// Runs the job, reporting each part's mark as it changes. An error means that no (further)
 /// part could be judged. Ends early, without an error, once `stop` is set.
-pub fn run(
-    job: &Job,
-    stop: &AtomicBool,
-    mut report: impl FnMut(usize, Mark),
-) -> Result<(), String> {
+pub fn run(job: &Job, stop: &AtomicBool, report: impl FnMut(usize, Mark)) -> Result<(), String> {
+    match judge_all(job, stop, report) {
+        Ok(()) | Err(End::Stopped) => Ok(()),
+        Err(End::Failed(why)) => Err(why),
+    }
+}
+
+/// Why judging ended before every part had its turn.
+enum End {
+    Stopped,
+    Failed(String),
+}
+
+impl From<String> for End {
+    fn from(why: String) -> Self {
+        Self::Failed(why)
+    }
+}
+
+fn judge_all(job: &Job, stop: &AtomicBool, mut report: impl FnMut(usize, Mark)) -> Result<(), End> {
     let repo = attempts::repo_of(&job.folder)?;
     let base = attempts::snapshot(&repo.root, &job.data.join("proof").join("tmp"))?;
     let copy = Copy::make(&job.data, &repo.root, &base)?;
@@ -74,83 +89,186 @@ pub fn run(
     if todo.is_empty() || stop.load(Ordering::Relaxed) {
         return Ok(());
     }
-    if !installs(&job.command) {
-        link_packages(&repo.root, &copy.dir);
-        link_packages(&job.folder, &run_in);
-    }
+    let mut bench = Bench {
+        job,
+        stop,
+        copy,
+        run_in,
+        base,
+        limit: attempts::CHECK_TIMEOUT,
+        spoiled: false,
+        repeats: false,
+    };
+    bench.link_packages();
 
     let started = Instant::now();
-    let whole = attempts::run_check_until(&run_in, &job.command, attempts::CHECK_TIMEOUT, stop);
-    if stop.load(Ordering::Relaxed) {
-        return Ok(());
-    }
+    let whole = bench.check()?;
     if !whole.ok {
-        return Err(format!(
+        return Err(End::Failed(format!(
             "The check already fails with every change in place, so it cannot tell which ones \
              matter. It ran in a fresh copy, without files that git ignores.\n{}",
             last_lines(&whole.output, REASON_LINES)
-        ));
+        )));
     }
     // Taking something out can make a program wait forever.
-    let limit = (started.elapsed() * 3 + Duration::from_secs(60)).min(attempts::CHECK_TIMEOUT);
+    bench.limit = (started.elapsed() * 3 + Duration::from_secs(60)).min(attempts::CHECK_TIMEOUT);
 
     // Files the check reacted to, and the parts it did not react to.
     let mut noticed: HashSet<PathBuf> = HashSet::new();
     let mut quiet: Vec<(usize, Plan)> = Vec::new();
     for (i, plan) in todo {
         report(i, Mark::Checking);
-        plan.take_out()?;
-        let check = || attempts::run_check_until(&run_in, &job.command, limit, stop);
-        let r = check();
-        // Some tests fail now and then: only a second failure in a row counts.
-        let now_and_then = !r.ok && !r.cut_short && check().ok;
-        plan.put_back()?;
-        if stop.load(Ordering::Relaxed) {
-            return Ok(());
+        match bench.judge(&plan)? {
+            Some(mark) => {
+                noticed.insert(plan.file);
+                report(i, mark);
+            }
+            None => {
+                quiet.push((i, plan));
+                report(i, Mark::Waiting);
+            }
         }
-        if r.ok {
-            quiet.push((i, plan));
-            report(i, Mark::Waiting);
-            continue;
-        }
-        noticed.insert(plan.file);
-        report(
-            i,
-            if r.cut_short {
-                Mark::Unknown("The check did not finish without it.".into())
-            } else if now_and_then {
-                Mark::Unknown(format!(
-                    "The check failed without it once and then passed:\n{}",
-                    reason(&r.output)
-                ))
-            } else if only_build_failed(&r.output) {
-                Mark::Builds(reason(&r.output))
-            } else {
-                Mark::Proven(reason(&r.output))
-            },
-        );
     }
 
     // Passing without a part says nothing if the check never reads this copy of the file: linked
-    // packages can lead it to the user's own files, and a pipe can hide that it failed. Done
-    // last, so that what a broken run leaves behind cannot spoil the marks above.
+    // packages can lead it to the user's own files, and a pipe can hide that it failed.
     let mut unread: HashSet<PathBuf> = HashSet::new();
     for (i, plan) in quiet {
         if !noticed.contains(&plan.file) && !unread.contains(&plan.file) {
             report(i, Mark::Checking);
-            plan.break_file()?;
-            let r = attempts::run_check_until(&run_in, &job.command, limit, stop);
-            plan.put_back()?;
-            if stop.load(Ordering::Relaxed) {
-                return Ok(());
-            }
-            let list = if r.ok { &mut unread } else { &mut noticed };
+            let ok = bench.passes_broken(&plan)?;
+            let list = if ok { &mut unread } else { &mut noticed };
             list.insert(plan.file.clone());
         }
         let read = noticed.contains(&plan.file);
         report(i, if read { Mark::Loose } else { Mark::Unread });
     }
     Ok(())
+}
+
+/// The copy and the check that runs in it. A check that fails can leave things behind (a
+/// database, a lock file) that make it fail from then on, whatever is taken out. So a failure
+/// counts only if the check passes again with everything back in place, if need be in a new copy.
+struct Bench<'a> {
+    job: &'a Job,
+    stop: &'a AtomicBool,
+    copy: Copy,
+    run_in: PathBuf,
+    base: String,
+    limit: Duration,
+    /// Something was left behind: the next part needs a new copy.
+    spoiled: bool,
+    /// The check is known to pass more than once in the same copy.
+    repeats: bool,
+}
+
+impl Bench<'_> {
+    fn check(&self) -> Result<CheckResult, End> {
+        let r = attempts::run_check_until(&self.run_in, &self.job.command, self.limit, self.stop);
+        if self.stop.load(Ordering::Relaxed) {
+            return Err(End::Stopped);
+        }
+        Ok(r)
+    }
+
+    /// The check with everything in place; some tests fail now and then, so it gets two tries.
+    fn passes(&self) -> Result<bool, End> {
+        Ok(self.check()?.ok || self.check()?.ok)
+    }
+
+    fn check_without(&self, plan: &Plan) -> Result<CheckResult, End> {
+        plan.take_out()?;
+        let r = self.check()?;
+        plan.put_back()?;
+        Ok(r)
+    }
+
+    fn link_packages(&self) {
+        if !installs(&self.job.command) {
+            link_packages(&self.copy.root, &self.copy.dir);
+            link_packages(&self.job.folder, &self.run_in);
+        }
+    }
+
+    fn renew(&mut self) -> Result<(), End> {
+        self.copy.renew(&self.base)?;
+        self.link_packages();
+        self.spoiled = false;
+        Ok(())
+    }
+
+    fn renew_if_spoiled(&mut self) -> Result<(), End> {
+        if self.spoiled {
+            self.renew()?;
+        }
+        Ok(())
+    }
+
+    /// The mark of a part, or `None` if the check passes without it.
+    fn judge(&mut self, plan: &Plan) -> Result<Option<Mark>, End> {
+        self.renew_if_spoiled()?;
+        let first = self.check_without(plan)?;
+        if first.ok {
+            return Ok(None);
+        }
+        let clean = self.check()?.ok;
+        if first.cut_short {
+            self.spoiled = !clean;
+            let why = "The check did not finish without it.";
+            return Ok(Some(Mark::Unknown(why.into())));
+        }
+        if !clean {
+            self.start_over()?;
+        }
+        // Some tests fail now and then: only a second failure counts.
+        let second = self.check_without(plan)?;
+        self.spoiled = !clean && !second.ok;
+        Ok(Some(if second.ok {
+            Mark::Unknown(format!(
+                "The check failed without it once and then passed:\n{}",
+                reason(&first.output)
+            ))
+        } else if only_build_failed(&first.output) {
+            Mark::Builds(reason(&first.output))
+        } else {
+            Mark::Proven(reason(&first.output))
+        }))
+    }
+
+    /// Makes a new copy after something was left behind, and makes sure that it helped.
+    fn start_over(&mut self) -> Result<(), End> {
+        self.renew()?;
+        if !self.passes()? {
+            return Err(End::Failed(
+                "The check passed at first, but now it fails with every change in place, even in \
+                 a new copy. When it fails it probably leaves something behind outside the \
+                 project, such as a temporary file, a database or a running program. The marks \
+                 made before this still hold."
+                    .into(),
+            ));
+        }
+        if !self.repeats && !self.passes()? {
+            return Err(End::Failed(
+                "The check passes only once in the same folder: it leaves something behind that \
+                 makes the next run fail. Let the command clean that up first."
+                    .into(),
+            ));
+        }
+        self.repeats = true;
+        Ok(())
+    }
+
+    /// Whether the check passes with the whole file of this part broken on purpose.
+    fn passes_broken(&mut self, plan: &Plan) -> Result<bool, End> {
+        self.renew_if_spoiled()?;
+        plan.break_file()?;
+        let ok = self.check()?.ok;
+        plan.put_back()?;
+        if !ok {
+            self.spoiled = !self.check()?.ok;
+        }
+        Ok(ok)
+    }
 }
 
 /// How to take one part out of the copy and put it back.
@@ -443,6 +561,12 @@ impl Copy {
         };
         attempts::add_copy(root, &copy.dir, commit)?;
         Ok(copy)
+    }
+
+    /// Makes the copy anew in the same place, without anything that was left in it.
+    fn renew(&self, commit: &str) -> Result<(), String> {
+        attempts::remove_copy(&self.root, &self.dir)?;
+        attempts::add_copy(&self.root, &self.dir, commit)
     }
 }
 
@@ -846,6 +970,54 @@ mod tests {
             matches!(&m[0], Mark::Unknown(w) if w.contains("once")),
             "{m:?}"
         );
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// A failing test often skips its own cleaning up.
+    #[cfg(unix)]
+    #[core::prelude::v1::test]
+    fn what_a_failed_check_leaves_behind_does_not_spoil_other_marks() {
+        let (d, repo) = project(
+            "left",
+            &[
+                ("a.sh", "one\n"),
+                ("b.sh", "x\ntwo\n"),
+                ("c.sh", "three\n"),
+                (".gitignore", "db\nnode_modules\n"),
+                ("node_modules/pkg", "x"),
+            ],
+        );
+        let test = "grep -q x b.sh && grep -q one a.sh && grep -q three c.sh";
+        let mut job = Job {
+            data: d.join("data"),
+            folder: repo.clone(),
+            command: format!("test -f node_modules/pkg && mkdir db && {test} && rmdir db"),
+            parts: vec![
+                part(repo.join("a.sh"), &["+one"]),
+                part(repo.join("b.sh"), &["+two"]),
+                part(repo.join("c.sh"), &["+three"]),
+            ],
+        };
+        let (r, m) = marks(&job, &AtomicBool::new(false));
+        r.unwrap();
+        assert!(
+            matches!(&m[..], [Mark::Proven(_), Mark::Loose, Mark::Proven(_)]),
+            "{m:?}"
+        );
+        assert!(repo.join("node_modules/pkg").exists());
+
+        // Left outside the copy, where a new copy does not help.
+        let db = d.join("db").display().to_string();
+        job.command = format!("mkdir '{db}' && {test} && rmdir '{db}'");
+        let (r, m) = marks(&job, &AtomicBool::new(false));
+        assert!(r.unwrap_err().contains("outside the project"));
+        assert!(!m.iter().any(|m| matches!(m, Mark::Proven(_))), "{m:?}");
+
+        job.command = format!("mkdir db && {test}");
+        let (r, m) = marks(&job, &AtomicBool::new(false));
+        assert!(r.unwrap_err().contains("only once"));
+        assert!(!m.iter().any(|m| matches!(m, Mark::Proven(_))), "{m:?}");
+        assert_eq!(worktrees(&repo), 1);
         let _ = std::fs::remove_dir_all(d);
     }
 

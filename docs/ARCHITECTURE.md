@@ -110,7 +110,10 @@ builds stay incremental.
   text files, comments, files git ignores, parts that no longer fit, and checks that hang.
 - **Not read**: it passes without the part, and also with the whole file broken on purpose. Either no test uses the file, or the
   check never sees the copy (npm workspaces and `pip install -e` link back to the user's folder) or hides failures (a pipe). There is no
-  "Take it out" then. This runs after all parts, once per file in which the check noticed nothing.
+  "Take it out" then. This is tried after all parts, once per file in which the check noticed nothing.
+- A check that fails can leave things behind (a database, a lock file) that make it fail from then on. So after each failure it runs with
+  everything back in place, and only if that passes does the failure count. If not, the copy is made anew and the part is judged again
+  there. If a new copy does not help (something was left outside it) or the check passes only once per folder, it ends with an error.
 - A loose part is never removed by itself: it may be needed without the check noticing. Marks hold
   for one part at a time, so after "Take it out" the panel asks to check again.
 - "Prove it" sends an ordinary message in the chat. That one turn keeps the changes and marks
