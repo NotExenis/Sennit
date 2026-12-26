@@ -6,6 +6,7 @@
 
 use crate::attempts;
 use agents::Hunk;
+use std::collections::HashSet;
 use std::fs::File;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -24,10 +25,14 @@ pub struct Part {
 pub enum Mark {
     Waiting,
     Checking,
-    /// The check fails without it. Holds the end of what the check printed.
+    /// The check fails without it. Holds what the check printed about that.
     Proven(String),
+    /// Without it the project does not build or load, so no test had a say. Holds the same.
+    Builds(String),
     /// The check passes without it.
     Loose,
+    /// The check passes without it, and also with the whole file broken on purpose.
+    Unread,
     /// Not judged, and why.
     Unknown(String),
 }
@@ -43,6 +48,9 @@ pub struct Job {
 
 /// How much of a failing check's output goes with a mark, in lines.
 const REASON_LINES: usize = 12;
+
+/// What a file holds when it is broken on purpose: an error in about every language.
+const BROKEN: &str = "]}) broken on purpose by Sennit\n";
 
 /// Runs the job, reporting each part's mark as it changes. An error means that no (further)
 /// part could be judged. Ends early, without an error, once `stop` is set.
@@ -86,6 +94,9 @@ pub fn run(
     // Taking something out can make a program wait forever.
     let limit = (started.elapsed() * 3 + Duration::from_secs(60)).min(attempts::CHECK_TIMEOUT);
 
+    // Files the check reacted to, and the parts it did not react to.
+    let mut noticed: HashSet<PathBuf> = HashSet::new();
+    let mut quiet: Vec<(usize, Plan)> = Vec::new();
     for (i, plan) in todo {
         report(i, Mark::Checking);
         plan.take_out()?;
@@ -97,21 +108,47 @@ pub fn run(
         if stop.load(Ordering::Relaxed) {
             return Ok(());
         }
+        if r.ok {
+            quiet.push((i, plan));
+            report(i, Mark::Waiting);
+            continue;
+        }
+        noticed.insert(plan.file);
         report(
             i,
-            if r.ok {
-                Mark::Loose
-            } else if r.cut_short {
+            if r.cut_short {
                 Mark::Unknown("The check did not finish without it.".into())
             } else if now_and_then {
                 Mark::Unknown(format!(
                     "The check failed without it once and then passed:\n{}",
                     reason(&r.output)
                 ))
+            } else if only_build_failed(&r.output) {
+                Mark::Builds(reason(&r.output))
             } else {
                 Mark::Proven(reason(&r.output))
             },
         );
+    }
+
+    // Passing without a part says nothing if the check never reads this copy of the file: linked
+    // packages can lead it to the user's own files, and a pipe can hide that it failed. Done
+    // last, so that what a broken run leaves behind cannot spoil the marks above.
+    let mut unread: HashSet<PathBuf> = HashSet::new();
+    for (i, plan) in quiet {
+        if !noticed.contains(&plan.file) && !unread.contains(&plan.file) {
+            report(i, Mark::Checking);
+            plan.break_file()?;
+            let r = attempts::run_check_until(&run_in, &job.command, limit, stop);
+            plan.put_back()?;
+            if stop.load(Ordering::Relaxed) {
+                return Ok(());
+            }
+            let list = if r.ok { &mut unread } else { &mut noticed };
+            list.insert(plan.file.clone());
+        }
+        let read = noticed.contains(&plan.file);
+        report(i, if read { Mark::Loose } else { Mark::Unread });
     }
     Ok(())
 }
@@ -132,6 +169,10 @@ impl Plan {
             None => std::fs::remove_file(&self.file),
         }
         .map_err(|e| format!("{}: {e}", self.file.display()))
+    }
+
+    fn break_file(&self) -> Result<(), String> {
+        std::fs::write(&self.file, BROKEN).map_err(|e| format!("{}: {e}", self.file.display()))
     }
 
     fn put_back(&self) -> Result<(), String> {
@@ -272,6 +313,52 @@ fn in_rust_tests(text: &str, without: &str) -> bool {
         .count();
     let first = (same..lines.len()).find(|i| !lines[*i].trim().is_empty());
     first.is_some_and(|i| i >= tests)
+}
+
+/// Whether a failed check failed because something did not compile or load, with no sign of a
+/// test that ran and failed. Goes by what the usual tools print; anything else counts as a test.
+fn only_build_failed(output: &str) -> bool {
+    const TEST: [&str; 11] = [
+        "test result: failed",
+        "error: test failed, to rerun",
+        "--- fail",
+        "failures=",
+        "assertionerror",
+        "err_assertion",
+        "failing tests",
+        "test failures",
+        " failing",
+        "failed!  - failed:",
+        "fail [",
+    ];
+    const BUILD: [&str; 18] = [
+        "could not compile",
+        "error[e",
+        "[build failed]",
+        "[setup failed]",
+        "error ts",
+        "error cs",
+        ": error:",
+        "compilation failed",
+        "compilation error",
+        "syntaxerror",
+        "modulenotfounderror",
+        "importerror",
+        "cannot find module",
+        "err_module_not_found",
+        "does not provide an export named",
+        "failed to resolve import",
+        "undefined reference to",
+        "unresolved external symbol",
+    ];
+    let output = output.to_lowercase();
+    let test_failed = output.lines().map(str::trim).any(|l| {
+        TEST.iter().any(|t| l.contains(t))
+            // pytest, and the totals of jest and vitest.
+            || (l.starts_with("failed ") && l.contains("::"))
+            || (l.starts_with("tests") && l.contains(" failed"))
+    });
+    !test_failed && BUILD.iter().any(|b| output.contains(b))
 }
 
 /// The lines of a failed check that say what failed, or its last ones if none seem to.
@@ -512,7 +599,7 @@ mod tests {
         assert_eq!(m[0], Mark::Proven("broken".into()));
         assert_eq!(m[1], Mark::Loose);
         assert_eq!(m[2], Mark::Proven("broken".into()));
-        assert_eq!(m[3], Mark::Loose);
+        assert_eq!(m[3], Mark::Unread, "nothing reads this file at all");
         assert!(
             m[4..].iter().all(|m| matches!(m, Mark::Unknown(_))),
             "{m:?}"
@@ -578,7 +665,7 @@ mod tests {
         let begun = Instant::now();
         let mut marks = vec![Mark::Waiting; job.parts.len()];
         let r = run(&job, &AtomicBool::new(false), |i, m| {
-            if m != Mark::Checking {
+            if !matches!(m, Mark::Checking | Mark::Waiting) {
                 let p = &job.parts[i];
                 let changed = p.hunk.iter().flat_map(|h| &h.lines);
                 let first = changed.clone().find(|l| l.len() > 1 && !l.starts_with(' '));
@@ -615,20 +702,23 @@ mod tests {
         );
         let lib = repo.join("src/lib.rs");
         let a = part(lib.clone(), &[" pub fn a() -> u8 {", "-    7", "+    1"]);
+        // Taking this out leaves the test without the function it calls.
+        let gone = part(lib.clone(), &["+pub fn a() -> u8 {", "+    1", "+}"]);
         let b = part(lib, &[" pub fn b() -> u8 {", "-    7", "+    2"]);
         let job = Job {
             data: d.join("data"),
             folder: repo,
             command: "cargo test --offline".into(),
-            parts: vec![b.clone(), a.clone(), b, a],
+            parts: vec![b.clone(), a.clone(), b, a, gone],
         };
         let (r, m) = marks(&job, &AtomicBool::new(false));
         r.unwrap();
         let proven = |m: &Mark| matches!(m, Mark::Proven(_));
         assert_eq!(
             m.iter().map(proven).collect::<Vec<_>>(),
-            [false, true, false, true]
+            [false, true, false, true, false]
         );
+        assert!(matches!(m[4], Mark::Builds(_)), "{:?}", m[4]);
         assert_eq!(m[0], Mark::Loose);
         let _ = std::fs::remove_dir_all(d);
     }
@@ -757,6 +847,72 @@ mod tests {
             "{m:?}"
         );
         let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// Linked packages can lead back to the user's folder (npm workspaces, `pip install -e`).
+    #[cfg(unix)]
+    #[core::prelude::v1::test]
+    fn a_check_that_never_reads_the_copy_calls_nothing_loose() {
+        let (d, repo) = project(
+            "linked",
+            &[
+                ("lib/a.sh", "one\n"),
+                ("b.sh", "one\ntwo\n"),
+                (".gitignore", "node_modules\n"),
+            ],
+        );
+        std::fs::create_dir(repo.join("node_modules")).unwrap();
+        std::os::unix::fs::symlink("../lib", repo.join("node_modules/lib")).unwrap();
+        let mut job = Job {
+            data: d.join("data"),
+            folder: repo.clone(),
+            command: "grep -q one node_modules/lib/a.sh && grep -q one b.sh".into(),
+            parts: vec![
+                part(repo.join("lib/a.sh"), &["+one"]),
+                part(repo.join("b.sh"), &["+two"]),
+            ],
+        };
+        let (r, m) = marks(&job, &AtomicBool::new(false));
+        r.unwrap();
+        assert_eq!(m, [Mark::Unread, Mark::Loose]);
+
+        // A pipe hides that the check failed.
+        job.command = "grep one b.sh | cat".into();
+        let (r, m) = marks(&job, &AtomicBool::new(false));
+        r.unwrap();
+        assert_eq!(m, [Mark::Unread, Mark::Unread]);
+        assert_eq!(
+            std::fs::read_to_string(repo.join("lib/a.sh")).unwrap(),
+            "one\n"
+        );
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[core::prelude::v1::test]
+    fn a_failed_build_is_told_from_a_failed_test() {
+        for build in [
+            "error[E0425]: cannot find function `a`\nerror: could not compile `x` (lib test)",
+            "# x\n./a.go:3:2: undefined: b\nFAIL\tx [build failed]\nFAIL",
+            "src/a.ts(1,2): error TS2304: Cannot find name 'b'.",
+            "ERROR: test_a (unittest.loader._FailedTest.test_a)\nImportError: Failed to import \
+             test module: test_a\nFAILED (errors=1)",
+            "ERROR tests/test_a.py\n1 error in 0.05s\nE   ModuleNotFoundError: No module named 'a'",
+            "\u{25cf} Test suite failed to run\n  Cannot find module './a'\nTests:       0 total",
+            "main.c:3:5: error: call to undeclared function 'f'",
+        ] {
+            assert!(only_build_failed(build), "{build}");
+        }
+        for test in [
+            "test adds ... FAILED\ntest result: FAILED. 1 passed; 1 failed",
+            "--- FAIL: TestA (0.00s)\nFAIL\ty [build failed]",
+            "ImportError: x\nFAILED (failures=1, errors=1)",
+            "FAILED tests/test_a.py::test_a - ImportError: cannot import name 'b'",
+            "Cannot find module './a'\nTests:       1 failed, 2 passed, 3 total",
+            "NameError: name 'b' is not defined\nFAILED (errors=1)",
+            "broken",
+        ] {
+            assert!(!only_build_failed(test), "{test}");
+        }
     }
 
     #[core::prelude::v1::test]

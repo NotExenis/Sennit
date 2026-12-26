@@ -60,7 +60,7 @@ impl Proof {
         }
         for i in &mut self.items {
             if matches!(i.mark, Mark::Waiting | Mark::Checking) {
-                i.mark = Mark::Unknown("It was not its turn yet when the check ended.".into());
+                i.mark = Mark::Unknown("The check ended before this was judged.".into());
             }
         }
     }
@@ -157,7 +157,10 @@ fn place_of(rows: &[ChangeRow], part: &Part) -> Option<(usize, Option<usize>)> {
 #[derive(Debug, Default, PartialEq)]
 struct Tally {
     proven: usize,
+    /// Only the build needs them, as far as the check shows.
+    builds: usize,
     loose: usize,
+    unread: usize,
     fine: usize,
     unknown: usize,
 }
@@ -167,8 +170,10 @@ fn tally<'a>(rows: &[ChangeRow], items: impl Iterator<Item = &'a Item>) -> Tally
     for i in items.filter(|i| place_of(rows, &i.part).is_some()) {
         match i.mark {
             Mark::Proven(_) => t.proven += 1,
-            Mark::Loose if i.fine => t.fine += 1,
+            Mark::Builds(_) => t.builds += 1,
+            Mark::Loose | Mark::Unread if i.fine => t.fine += 1,
             Mark::Loose => t.loose += 1,
+            Mark::Unread => t.unread += 1,
             Mark::Unknown(_) => t.unknown += 1,
             Mark::Waiting | Mark::Checking => {}
         }
@@ -178,6 +183,12 @@ fn tally<'a>(rows: &[ChangeRow], items: impl Iterator<Item = &'a Item>) -> Tally
 
 fn summary(t: &Tally) -> String {
     let mut out = format!("{} proven · {} loose", t.proven, t.loose);
+    if t.builds > 0 {
+        out.push_str(&format!(" · {} build only", t.builds));
+    }
+    if t.unread > 0 {
+        out.push_str(&format!(" · {} not read", t.unread));
+    }
     if t.fine > 0 {
         out.push_str(&format!(" · {} fine", t.fine));
     }
@@ -416,13 +427,15 @@ impl Workbench {
         Some(&item.mark)
     }
 
-    /// The dot beside a changed file: loose if any part is, proven if every judged part is.
+    /// The dot beside a changed file: loose if any part is, proven if every judged part is, and
+    /// neither if the build alone needs some.
     pub(super) fn proof_dot(&self, row: usize, theme: &Theme) -> Option<AnyElement> {
         let p = self.proofs.chats.get(&self.current?)?;
         let r = self.shown_changes().get(row).filter(|r| !r.reverted)?;
         let t = tally(std::slice::from_ref(r), p.items.iter());
         let color = match t {
-            Tally { loose: 1.., .. } => theme.warning,
+            Tally { loose: 1.., .. } | Tally { unread: 1.., .. } => theme.warning,
+            Tally { builds: 1.., .. } => theme.muted_foreground,
             Tally { proven: 1.., .. } => theme.success,
             _ => return None,
         };
@@ -568,15 +581,23 @@ impl Workbench {
             .items
             .iter()
             .enumerate()
-            .filter(|(_, i)| i.mark == Mark::Loose && !i.fine)
+            .filter(|(_, i)| matches!(i.mark, Mark::Loose | Mark::Unread) && !i.fine)
             .filter(|(_, i)| place_of(rows, &i.part).is_some())
             .collect();
         let Some(&(item, shown)) = loose.get(p.at.min(loose.len().saturating_sub(1))) else {
             let text = match tally(rows, p.items.iter()) {
                 _ if p.error.is_some() => String::new(),
                 Tally {
-                    proven: 0, fine: 0, ..
+                    proven: 0,
+                    builds: 0,
+                    fine: 0,
+                    ..
                 } => "Nothing here could be checked.".into(),
+                Tally { builds: 1.., .. } => {
+                    "Nothing loose is left. The project does not build without the changes marked \
+                     “build only”, but no test showed that they do the right thing."
+                        .into()
+                }
                 Tally { fine: 0, .. } => "Every change that could be checked is proven.".into(),
                 _ => "Nothing loose is left to look at.".into(),
             };
@@ -591,6 +612,7 @@ impl Workbench {
         };
         let at = p.at.min(loose.len() - 1);
         let total = loose.len();
+        let unread = shown.mark == Mark::Unread;
         let step = |id: &'static str, icon: IconName, to: usize, cx: &mut Context<Self>| {
             Button::new(id)
                 .xsmall()
@@ -607,7 +629,8 @@ impl Workbench {
             line()
                 .child(crate::widgets::dot(theme.warning))
                 .child(div().flex_1().min_w_0().truncate().child(format!(
-                    "Loose {} of {total}: {}",
+                    "{} {} of {total}: {}",
+                    if unread { "Not read" } else { "Loose" },
                     at + 1,
                     self.proof_place(p, shown)
                 )))
@@ -628,6 +651,10 @@ impl Workbench {
         );
         let note = if p.outdated {
             "Something was taken out since this was checked. Check again before taking out more."
+        } else if unread {
+            "The check passes even with this whole file broken on purpose. Either no test uses it, \
+             or the check reads the file in your own folder instead (linked packages do that), or \
+             the command hides failures (a pipe does)."
         } else if shown.tried {
             "The agent was asked for a test, and the check still passes without this change."
         } else {
@@ -669,7 +696,10 @@ impl Workbench {
                                     this.prove(item, window, cx)
                                 })),
                         )
-                        .child(
+                    })
+                    // Nothing is known about a file the check does not read.
+                    .when(!busy && !unread, |d| {
+                        d.child(
                             Button::new("proof-out")
                                 .xsmall()
                                 .outline()
@@ -722,10 +752,20 @@ pub(super) fn mark_label(mark: &Mark, theme: &Theme) -> Option<(&'static str, Hs
             theme.success,
             format!("The check fails without it:\n{why}"),
         )),
+        Mark::Builds(why) => Some((
+            "build only",
+            theme.muted_foreground,
+            format!("The project does not build or load without it. No test failed:\n{why}"),
+        )),
         Mark::Loose => Some((
             "loose",
             theme.warning,
             "The check passes without it.".into(),
+        )),
+        Mark::Unread => Some((
+            "not read",
+            theme.warning,
+            "The check passes even with this whole file broken on purpose.".into(),
         )),
         Mark::Unknown(why) => Some(("not checked", theme.muted_foreground, why.clone())),
     }
@@ -780,7 +820,14 @@ mod tests {
         let rows = [row(
             "a",
             false,
-            &[("+1", false), ("+2", true), ("+3", false), ("+4", false)],
+            &[
+                ("+1", false),
+                ("+2", true),
+                ("+3", false),
+                ("+4", false),
+                ("+5", false),
+                ("+6", false),
+            ],
         )];
         let item = |line: &str, mark, fine| Item {
             part: Part {
@@ -798,8 +845,13 @@ mod tests {
             item("+2", Mark::Loose, false),
             item("+3", Mark::Loose, false),
             item("+4", Mark::Loose, true),
+            item("+5", Mark::Builds(String::new()), false),
+            item("+6", Mark::Unread, false),
         ];
         let t = tally(&rows, items.iter());
-        assert_eq!(summary(&t), "1 proven · 1 loose · 1 fine");
+        assert_eq!(
+            summary(&t),
+            "1 proven · 1 loose · 1 build only · 1 not read · 1 fine"
+        );
     }
 }

@@ -109,8 +109,9 @@ history** across all of them, switching explicitly whenever you like.
   goes to the editor. Both remember how you left them, and Sennit starts in the one you
   closed it in.
 - **Proof view: which changes matter?** After an agent changed your code, Sennit can take out each
-  change alone, in a hidden copy, and run your test command. **Proven** means something fails
-  without it, **loose** means nothing notices. For a loose change you choose: let the agent write a
+  change alone, in a hidden copy, and run your test command. **Proven** means a test fails
+  without it, **build only** that it merely no longer compiles, **loose** that nothing notices, and
+  **not read** that the check does not even look at that file. For a loose change you choose: let the agent write a
   test for it, take it out, or leave it. The checking uses no AI. Needs a local git folder and a test
   or build command; many changes in a slow project take a while.
 - **Skills**: a built-in library of short, practical skills (languages, code review, tests,

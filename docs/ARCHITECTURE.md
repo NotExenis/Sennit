@@ -104,8 +104,13 @@ if that fails there are no marks. Then each part (a hunk the agent's CLI reporte
 file) is taken out alone, the check runs, and the part is put back. One copy is used for all, so
 builds stay incremental.
 
-- **Proven**: the check fails without it, twice in a row (some tests fail now and then). **Loose**: it passes. **Not checked**: tests themselves,
+- **Proven**: the check fails without it, twice in a row (some tests fail now and then). It only says that a test notices, not that
+  the test is right. **Build only**: it fails because something no longer compiles or loads, with no sign of a failed test
+  (`only_build_failed` goes by what the usual tools print; output it does not know counts as a test). **Loose**: it passes. **Not checked**: tests themselves,
   text files, comments, files git ignores, parts that no longer fit, and checks that hang.
+- **Not read**: it passes without the part, and also with the whole file broken on purpose. Either no test uses the file, or the
+  check never sees the copy (npm workspaces and `pip install -e` link back to the user's folder) or hides failures (a pipe). There is no
+  "Take it out" then. This runs after all parts, once per file in which the check noticed nothing.
 - A loose part is never removed by itself: it may be needed without the check noticing. Marks hold
   for one part at a time, so after "Take it out" the panel asks to check again.
 - "Prove it" sends an ordinary message in the chat. That one turn keeps the changes and marks
