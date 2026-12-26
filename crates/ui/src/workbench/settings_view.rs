@@ -6,6 +6,7 @@ use crate::widgets::{self, chip};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::*;
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::*;
 use gpui_kit::*;
@@ -15,6 +16,10 @@ use std::path::PathBuf;
 pub(crate) const USAGE_TAB: usize = CATEGORIES.len();
 const KEYBOARD_TAB: usize = USAGE_TAB + 1;
 const ABOUT_TAB: usize = USAGE_TAB + 2;
+
+/// A choice with more options than this is a dropdown: a longer row of chips leaves no room for
+/// the setting's own text.
+const MAX_CHIPS: usize = 5;
 
 /// The text box behind a text setting.
 pub(crate) enum SettingInput {
@@ -388,6 +393,35 @@ impl Workbench {
                                 this.set_setting(key, &v.to_string(), window, cx)
                             })),
                     )
+                    .into_any_element()
+            }
+            Kind::Choice { options, .. } if options.len() > MAX_CHIPS => {
+                let current = self.settings.text(key);
+                let label = options
+                    .iter()
+                    .find(|(value, _)| *value == current)
+                    .map_or("", |(_, label)| *label);
+                let me = cx.entity().downgrade();
+                Button::new(SharedString::from(format!("pick-{key}")))
+                    .small()
+                    .label(label)
+                    .dropdown_caret(true)
+                    .dropdown_menu(move |mut menu, _w, _cx| {
+                        for (value, label) in options {
+                            let me = me.clone();
+                            menu = menu.item(
+                                PopupMenuItem::new(*label)
+                                    .checked(current == *value)
+                                    .on_click(move |_, window, cx| {
+                                        me.update(cx, |this, cx| {
+                                            this.set_setting(key, value, window, cx)
+                                        })
+                                        .ok();
+                                    }),
+                            );
+                        }
+                        menu
+                    })
                     .into_any_element()
             }
             Kind::Choice { options, .. } => {
