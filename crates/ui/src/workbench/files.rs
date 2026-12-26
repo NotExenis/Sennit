@@ -186,7 +186,7 @@ impl Workbench {
         self.expanded.clear();
         self.expanded.insert(dir.clone());
         self.workspace = Some(dir.clone());
-        self.sidebar = SidebarMode::Files;
+        self.sidebar_to_files();
         self.sidebar_closed = false;
         self.load_dir(dir, window, cx);
         self.tree_selected = None;
@@ -254,7 +254,7 @@ impl Workbench {
         self.expanded.insert(dir.clone());
         self.tree_selected = None;
         self.workspace = Some(dir.clone());
-        self.sidebar = SidebarMode::Files;
+        self.sidebar_to_files();
         self.screen = Screen::Workbench;
         self.editor_notice.clear();
         self.load_dir(dir, window, cx);
@@ -518,11 +518,11 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.leave_agent_view(cx);
         // Opening for real cancels a preview that is still being read.
         self.preview_request = None;
         if let Some(i) = self.tabs.iter().position(|t| t.path == path) {
             self.tabs[i].preview = false;
+            self.leave_agent_view(cx);
             self.activate_tab(i, cx);
             if let Some(line) = line {
                 self.jump_to(i, line, window, cx);
@@ -539,7 +539,10 @@ impl Workbench {
                 .await
                 .and_then(|r| r);
             this.update_in(cx, |this, window, cx| match res {
-                Ok((file, stamp)) => this.add_tab(path, file, stamp, false, window, cx),
+                Ok((file, stamp)) => {
+                    this.leave_agent_view(cx);
+                    this.add_tab(path, file, stamp, false, window, cx)
+                }
                 Err(e) => {
                     this.flag_if_lost(&e);
                     this.editor_notice = format!("{}: {e}", file_name(&path));
@@ -560,6 +563,10 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.agent_view.active {
+            // Its tab is out of sight there.
+            self.info_notice = format!("Opened {} in the editor.", file_name(&path));
+        }
         if self.tabs.iter().any(|t| t.path == path) {
             self.keep_tab_at(&path, line, window, cx);
             return;
@@ -708,9 +715,9 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.leave_agent_view(cx);
         if let Some(i) = self.tabs.iter().position(|t| t.path == path) {
             self.preview_request = None;
+            self.leave_agent_view(cx);
             self.activate_tab(i, cx);
             return;
         }
@@ -738,7 +745,10 @@ impl Workbench {
                 }
                 this.preview_request = None;
                 match res {
-                    Ok((file, stamp)) => this.add_tab(path, file, stamp, true, window, cx),
+                    Ok((file, stamp)) => {
+                        this.leave_agent_view(cx);
+                        this.add_tab(path, file, stamp, true, window, cx)
+                    }
                     Err(e) => {
                         this.flag_if_lost(&e);
                         this.editor_notice = format!("{}: {e}", file_name(&path));
@@ -1424,11 +1434,12 @@ impl Workbench {
     }
 
     pub(crate) fn show_sidebar(&mut self, mode: SidebarMode, cx: &mut Context<Self>) {
-        if self.agent_view_sidebar(mode, cx) {
-            return;
-        }
         self.sidebar = mode;
         self.screen = Screen::Workbench;
+        if self.reveal_agent_sidebar(cx) {
+            cx.notify();
+            return;
+        }
         self.sidebar_wanted = true;
         self.sidebar_closed = false;
         cx.notify();

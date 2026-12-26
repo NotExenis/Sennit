@@ -79,8 +79,7 @@ impl Workbench {
                 &theme,
                 cx.listener(|this, _, window, cx| {
                     if this.rail_hides(SidebarMode::Git) {
-                        this.sidebar_closed = true;
-                        cx.notify();
+                        this.close_sidebar(cx);
                     } else {
                         this.show_source_control(window, cx);
                     }
@@ -200,22 +199,28 @@ impl Workbench {
         self.screen == Screen::Workbench && self.rail_shows(mode)
     }
 
-    /// Whether this side bar view is open; the Agent view only has the chats.
-    fn rail_shows(&self, mode: SidebarMode) -> bool {
+    /// Whether this side bar view is open, in the editor or the Agent view.
+    pub(super) fn rail_shows(&self, mode: SidebarMode) -> bool {
+        let shown = if self.agent_view.active {
+            self.agent_view.list
+        } else {
+            self.sidebar_shown()
+        };
+        shown && self.sidebar == mode
+    }
+
+    fn close_sidebar(&mut self, cx: &mut Context<Self>) {
         if self.agent_view.active {
-            return mode == SidebarMode::Chats && self.agent_view.list;
+            self.show_agent_list(false, cx);
+        } else {
+            self.sidebar_closed = true;
+            cx.notify();
         }
-        self.sidebar_shown() && self.sidebar == mode
     }
 
     fn rail_sidebar(&mut self, mode: SidebarMode, cx: &mut Context<Self>) {
         if self.rail_hides(mode) {
-            if self.agent_view.active {
-                self.show_agent_list(false, cx);
-                return;
-            }
-            self.sidebar_closed = true;
-            cx.notify();
+            self.close_sidebar(cx);
         } else {
             self.show_sidebar(mode, cx);
         }
@@ -268,11 +273,7 @@ impl Workbench {
             .child(actions)
     }
 
-    pub(super) fn sidebar_chats(
-        &mut self,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    fn sidebar_chats(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let mut list = div()
             .id("chat-list")

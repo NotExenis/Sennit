@@ -14,8 +14,9 @@ const WIDTHS: std::ops::RangeInclusive<f32> = 100.0..=4000.0;
 pub struct AgentView {
     /// The Agent view is on screen instead of the editor.
     pub active: bool,
-    /// The chat list on the left shows.
+    /// The side bar on the left shows, and which one: "chats", "files", "search" or "git".
     pub list: bool,
+    pub sidebar: String,
     /// The changed files on the right show.
     pub changes: bool,
     /// The terminal under the chat shows. While the view is on screen `Workbench::show_terminal`
@@ -30,6 +31,7 @@ impl Default for AgentView {
         Self {
             active: false,
             list: true,
+            sidebar: "chats".into(),
             changes: true,
             terminal: false,
             list_width: 260.,
@@ -43,6 +45,7 @@ impl AgentView {
         json!({
             "active": self.active,
             "list": self.list,
+            "sidebar": self.sidebar,
             "changes": self.changes,
             "terminal": self.terminal,
             // Whole pixels, so a rounding difference is not a change to save.
@@ -64,6 +67,7 @@ impl AgentView {
         Self {
             active: flag("active", d.active),
             list: flag("list", d.list),
+            sidebar: v["sidebar"].as_str().unwrap_or(&d.sidebar).to_string(),
             changes: flag("changes", d.changes),
             terminal: flag("terminal", d.terminal),
             list_width: width("list_width", d.list_width),
@@ -72,7 +76,7 @@ impl AgentView {
     }
 
     /// Takes over the widths the user dragged the panes to. `sizes` are those of the panes on
-    /// screen from left to right: the list (if shown), the chat, the changes (if shown).
+    /// screen from left to right: the side bar (if shown), the chat, the changes (if shown).
     pub fn take_widths(&mut self, sizes: &[f32]) {
         let shown = 1 + usize::from(self.list) + usize::from(self.changes);
         // Not laid out yet, or laid out for other panes.
@@ -97,6 +101,7 @@ mod tests {
         let v = AgentView {
             active: true,
             list: false,
+            sidebar: "git".into(),
             changes: false,
             terminal: true,
             list_width: 310.,

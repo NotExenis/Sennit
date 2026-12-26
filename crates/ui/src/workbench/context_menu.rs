@@ -342,6 +342,7 @@ impl Workbench {
     fn find_in_folder(&mut self, dir: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         self.search_scope = (self.workspace.as_ref() != Some(&dir)).then_some(dir);
         self.sidebar = SidebarMode::Search;
+        self.reveal_agent_sidebar(cx);
         self.screen = super::Screen::Workbench;
         self.search_files_input
             .update(cx, |s, cx| s.focus(window, cx));

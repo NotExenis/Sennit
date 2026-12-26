@@ -738,6 +738,8 @@ pub struct Workbench {
     pub(crate) agent_term_layout: Entity<gpui_kit::component::resizable::ResizableState>,
     /// Whether the editor shows the terminal, while the Agent view is on screen.
     pub(crate) editor_terminal: bool,
+    /// The editor's side bar, while the Agent view is on screen (`sidebar` is the one shown).
+    pub(crate) editor_sidebar: SidebarMode,
 }
 
 /// The app's data folder (database, account folders, skills, extensions).
@@ -1220,6 +1222,7 @@ impl Workbench {
             agent_layout: cx.new(|_| Default::default()),
             agent_term_layout: cx.new(|_| Default::default()),
             editor_terminal: false,
+            editor_sidebar: SidebarMode::Files,
         };
         this.changes_folded = this
             .db

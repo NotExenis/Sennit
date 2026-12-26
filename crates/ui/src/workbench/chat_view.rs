@@ -52,23 +52,25 @@ impl Workbench {
             .border_b_1()
             .border_color(theme.border)
             // The Agent view lists the chats beside it already.
-            .child(if self.agent_view.active && self.agent_view.list {
-                let title = self.current.map_or_else(
-                    || super::chat_tabs::NEW_CHAT.into(),
-                    |id| self.chat_title(id),
-                );
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .pl_4()
-                    .text_sm()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(title)
-                    .into_any_element()
-            } else {
-                self.chat_tab_bar(cx)
-            })
+            .child(
+                if self.agent_view.active && self.rail_shows(super::SidebarMode::Chats) {
+                    let title = self.current.map_or_else(
+                        || super::chat_tabs::NEW_CHAT.into(),
+                        |id| self.chat_title(id),
+                    );
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .pl_4()
+                        .text_sm()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(title)
+                        .into_any_element()
+                } else {
+                    self.chat_tab_bar(cx)
+                },
+            )
             .children((!self.messages.is_empty()).then(|| {
                 icon_button(
                     "header-export",

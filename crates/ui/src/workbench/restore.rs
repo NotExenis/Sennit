@@ -22,12 +22,22 @@ pub(crate) fn saved_window_bounds(cx: &App) -> Option<WindowBounds> {
     })
 }
 
-fn sidebar_name(mode: &SidebarMode) -> &'static str {
+pub(super) fn sidebar_name(mode: SidebarMode) -> &'static str {
     match mode {
         SidebarMode::Files => "files",
         SidebarMode::Search => "search",
         SidebarMode::Git => "git",
         SidebarMode::Chats => "chats",
+    }
+}
+
+/// What `sidebar_name` named; the chats for anything else.
+pub(super) fn sidebar_mode(name: &str) -> SidebarMode {
+    match name {
+        "files" => SidebarMode::Files,
+        "search" => SidebarMode::Search,
+        "git" => SidebarMode::Git,
+        _ => SidebarMode::Chats,
     }
 }
 
@@ -91,7 +101,12 @@ impl Workbench {
             tabs,
             active: self.active,
             expanded,
-            sidebar: sidebar_name(&self.sidebar).into(),
+            sidebar: sidebar_name(if self.agent_view.active {
+                self.editor_sidebar
+            } else {
+                self.sidebar
+            })
+            .into(),
             chat: self.current,
             chats: self.open_chats.iter().filter_map(|t| t.id).collect(),
             unsent: self.unsent(cx),

@@ -171,8 +171,6 @@ impl Workbench {
             cx.notify();
             return;
         };
-        // The tree, where the name is typed, is part of the editor.
-        self.leave_agent_view(cx);
         let sel = self.tree_selected.clone();
         let base = match &sel {
             Some(p) if self.path_is_dir(p) => p.clone(),
@@ -210,6 +208,7 @@ impl Workbench {
         }
         self.fs_prompt = Some(prompt);
         self.sidebar = SidebarMode::Files;
+        self.reveal_agent_sidebar(cx);
         self.editor_notice.clear();
         // Local deletes go to the trash and can skip the question (a server delete never does).
         if matches!(self.fs_prompt, Some(FsPrompt::Delete { .. }))

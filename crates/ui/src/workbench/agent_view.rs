@@ -1,7 +1,8 @@
-//! The Agent view: the window arranged around the chat instead of the editor. The chats are on
-//! the left, the open one is large in the middle (the terminal can sit under it), and the files
+//! The Agent view: the window arranged around the chat instead of the editor. The side bar (the
+//! chats, or files, search, Source Control) is on the left, the open chat is large in the middle (the terminal can sit under it), and the files
 //! it changed are on the right. It shows the same chats as the editor's chat panel; only the
 //! arrangement is its own. What it remembers is `crate::agent_view`.
+use super::restore::{sidebar_mode, sidebar_name};
 use super::{Screen, SidebarMode, Workbench};
 use crate::agent_view::SETTING;
 use crate::layout::Panel;
@@ -33,6 +34,9 @@ impl Workbench {
         }
         self.agent_view.active = true;
         self.editor_terminal = std::mem::replace(&mut self.show_terminal, false);
+        let mode = sidebar_mode(&self.agent_view.sidebar);
+        self.editor_sidebar = std::mem::replace(&mut self.sidebar, mode);
+        self.refresh_shown_git(window, cx);
         if self.agent_view.terminal {
             self.toggle_terminal(window, cx);
         }
@@ -42,7 +46,16 @@ impl Workbench {
         cx.notify();
     }
 
-    /// Back to the editor, with the panels it had. Does nothing when it is already shown.
+    /// The Source Control panel came on screen with the view: bring it up to date.
+    fn refresh_shown_git(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.agent_view.list && self.sidebar == SidebarMode::Git {
+            self.poll_git(window, cx);
+            self.refresh_scm_extras(cx);
+        }
+    }
+
+    /// Back to the editor, with the panels it had. Does nothing when it is already shown. Only
+    /// opening a file (or the user) does this; everything else works in the Agent view too.
     pub(crate) fn leave_agent_view(&mut self, cx: &mut Context<Self>) {
         if !self.agent_view.active {
             return;
@@ -50,6 +63,8 @@ impl Workbench {
         self.keep_agent_widths(cx);
         self.agent_view.active = false;
         self.agent_view.terminal = std::mem::replace(&mut self.show_terminal, self.editor_terminal);
+        self.agent_view.sidebar = sidebar_name(self.sidebar).into();
+        self.sidebar = self.editor_sidebar;
         self.save_agent_view(false, cx);
         cx.notify();
     }
@@ -66,6 +81,7 @@ impl Workbench {
         if self.agent_view.active {
             self.keep_agent_widths(cx);
             self.agent_view.terminal = self.show_terminal && self.terminal.is_some();
+            self.agent_view.sidebar = sidebar_name(self.sidebar).into();
         }
         let json = self.agent_view.to_json();
         if closing || json != self.agent_view_saved {
@@ -108,7 +124,7 @@ impl Workbench {
     ) -> AnyElement {
         let (list, changes) = (self.agent_view.list, self.agent_view.changes);
         let (list_w, changes_w) = (self.agent_view.list_width, self.agent_view.changes_width);
-        let list = list.then(|| self.agent_list(window, cx));
+        let list = list.then(|| self.view_sidebar(window, cx).into_any_element());
         let changes = changes.then(|| self.agent_changes(window, cx));
         let chat = self.view_chat(window, cx).into_any_element();
         let center = if terminal_open {
@@ -156,17 +172,6 @@ impl Workbench {
             .id("agent-view")
             .size_full()
             .child(panes)
-            .into_any_element()
-    }
-
-    fn agent_list(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
-        let chats = self.sidebar_chats(window, cx).into_any_element();
-        self.panel_edge(div().size_full(), Panel::Sidebar)
-            .bg(theme.sidebar)
-            .text_color(theme.sidebar_foreground)
-            .border_color(theme.sidebar_border)
-            .child(chats)
             .into_any_element()
     }
 
@@ -297,18 +302,21 @@ impl Workbench {
             .into_any_element()
     }
 
-    /// A side bar view was asked for. The chats are part of the Agent view (true: done); the
-    /// others belong to the editor, which is shown for them.
-    pub(super) fn agent_view_sidebar(&mut self, mode: SidebarMode, cx: &mut Context<Self>) -> bool {
-        if self.agent_view.active && mode == SidebarMode::Chats {
-            self.screen = Screen::Workbench;
-            if !self.agent_view.list {
-                self.show_agent_list(true, cx);
-            }
-            cx.notify();
-            return true;
+    /// Makes sure the side bar can be seen in the Agent view. True when that is on screen; the
+    /// editor's own side bar is then left alone.
+    pub(super) fn reveal_agent_sidebar(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.agent_view.active && !self.agent_view.list {
+            self.show_agent_list(true, cx);
         }
-        self.leave_agent_view(cx);
-        false
+        self.agent_view.active
+    }
+
+    /// Another folder was opened: the editor starts with its files, the Agent view stays as it is.
+    pub(super) fn sidebar_to_files(&mut self) {
+        if self.agent_view.active {
+            self.editor_sidebar = SidebarMode::Files;
+        } else {
+            self.sidebar = SidebarMode::Files;
+        }
     }
 }

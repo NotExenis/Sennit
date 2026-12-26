@@ -181,19 +181,19 @@ Chats from before the column got the folder their agent last worked in.
 ### Agent view
 
 The window has two arrangements, switched in the title bar or with Ctrl+E: the editor with its docked
-panels (`workbench/docking.rs`), and the Agent view (`workbench/agent_view.rs`) with the chat list on
-the left, the open chat in the middle (the terminal can sit under it) and the files it changed on the
-right. Both show the same chats and use the same parts (`view_chat`, `sidebar_chats`, `changes_panel`).
+panels (`workbench/docking.rs`), and the Agent view (`workbench/agent_view.rs`) with the side bar
+(the chats at first) on the left, the open chat in the middle (the terminal can sit under it) and the files it changed on the
+right. Both show the same chats and use the same parts (`view_chat`, `view_sidebar`, `changes_panel`).
 
 - Each keeps its own layout. The Agent view's is `ui/agent_view.rs`, one setting (`agent_view`) with
   which of the two is on screen, its panes, widths and terminal; the editor's stays in the session. So
   nothing done in one may change the other: `show_chat_pane` does nothing in the Agent view
-  (`open_chat_pane` is the editor's panel itself), and `show_terminal` belongs to the one on screen,
-  with the other's kept in `editor_terminal` or `AgentView::terminal`.
+  (`open_chat_pane` is the editor's panel itself), and `show_terminal` and `sidebar` belong to the one on
+  screen, with the other's kept in `editor_terminal` and `editor_sidebar`, or in `AgentView`.
 - The setting is written when something changes and again when a window closes, so the next start
   follows the window closed last. Starting with files opens the editor.
-- Whatever needs the editor (opening a file, the file tree, search, Source Control) goes back to it
-  through `leave_agent_view`. Editor commands and the keyboard never reach a file out of sight.
+- Everything works in the Agent view, side bar, pages and terminal included. Only a file that really
+  opened goes to the editor (`leave_agent_view`, called where its tab is made). Editor commands and the keyboard never reach a file out of sight.
 
 ### Stopped replies and errors
 

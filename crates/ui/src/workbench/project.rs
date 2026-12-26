@@ -4,7 +4,7 @@
 use super::files::file_name;
 use super::{
     chat_tabs, CloseFolder, CloseTab, NewFile, NewWindow, OpenFile, OpenFolder,
-    OpenFolderInNewWindow, Queued, Save, Screen, ShowSettings, SidebarMode, Workbench,
+    OpenFolderInNewWindow, Queued, Save, Screen, ShowSettings, Workbench,
 };
 use crate::session::{self, Session};
 use gpui_kit::assets::IconName;
@@ -237,7 +237,7 @@ impl Workbench {
         self.expanded.clear();
         self.tree_selected = None;
         self.git = None;
-        self.sidebar = SidebarMode::Files;
+        self.sidebar_to_files();
         self.enter_project(Some(from), window, cx);
         self.lsp_sync(window, cx);
         cx.notify();

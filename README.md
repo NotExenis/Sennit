@@ -105,7 +105,8 @@ history** across all of them, switching explicitly whenever you like.
   is asked every time, whatever else you allowed.
 - **Agent view**: switch the window between Editor and Agent at the top, or with Ctrl+E. Agent puts your
   chats on the left (working, needs you, done), the open chat in the middle and the files it changed,
-  with their diffs, on the right. Both remember how you left them, and Sennit starts in the one you
+  with their diffs, on the right. Files, search and Source Control open there too; only opening a file
+  goes to the editor. Both remember how you left them, and Sennit starts in the one you
   closed it in.
 - **Proof view: which changes matter?** After an agent changed your code, Sennit can take out each
   change alone, in a hidden copy, and run your test command. **Proven** means something fails
