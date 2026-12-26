@@ -134,6 +134,11 @@ impl Workbench {
             item("Show chat list", &["conversations", "history"], ShowChats),
             item("Show file tree", &["explorer", "files"], ShowFiles),
             item("Toggle chat panel", &["hide", "show"], ToggleChatPane),
+            item(
+                "Switch between editor and agent view",
+                &["agent mode", "ide", "layout", "chats", "changes"],
+                ToggleAgentView,
+            ),
             item("Toggle agent edits", &["permission", "ai"], ToggleEdits),
             item("Accounts", &["login", "sign in", "claude"], ShowAccounts),
             item(

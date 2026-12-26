@@ -125,7 +125,7 @@ impl Workbench {
         self.show_project_chats(&s, window, cx);
         (self.show_chat, self.welcome_chat) = shown;
         if chat_was_open {
-            self.show_chat_pane();
+            self.open_chat_pane();
         }
         cx.notify();
     }

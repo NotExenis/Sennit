@@ -1,6 +1,7 @@
 use super::chat::Approval;
 use super::fs_ops::DraggedPath;
 use super::{Status, Workbench};
+use crate::layout::Panel;
 use crate::usage::{self, Severity};
 use crate::widgets::{banner, chip, empty_state, icon_button};
 use gpui_kit::assets::IconName;
@@ -11,6 +12,9 @@ use gpui_kit::component::Size;
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+
+/// Up to this many changed files show their diffs unasked in the Agent view.
+const PANE_DIFFS: usize = 5;
 
 impl Workbench {
     pub(crate) fn view_chat(
@@ -47,7 +51,24 @@ impl Workbench {
             .pr_2()
             .border_b_1()
             .border_color(theme.border)
-            .child(self.chat_tab_bar(cx))
+            // The Agent view lists the chats beside it already.
+            .child(if self.agent_view.active && self.agent_view.list {
+                let title = self.current.map_or_else(
+                    || super::chat_tabs::NEW_CHAT.into(),
+                    |id| self.chat_title(id),
+                );
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .pl_4()
+                    .text_sm()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(title)
+                    .into_any_element()
+            } else {
+                self.chat_tab_bar(cx)
+            })
             .children((!self.messages.is_empty()).then(|| {
                 icon_button(
                     "header-export",
@@ -395,20 +416,35 @@ impl Workbench {
             );
 
         if let Some(bar) = self.subagent_bar(cx) {
-            let dock = self.panel_layout().chat;
-            return super::docking::edge_border(div().size_full().flex().flex_col(), dock)
+            return self
+                .panel_edge(div().size_full().flex().flex_col(), Panel::Chat)
                 .border_color(theme.border)
                 .child(header)
                 .child(center)
                 .child(bar);
         }
 
-        let mut foot = div().flex().flex_col().gap_2().px_4().pb_3();
+        let mut foot =
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .px_4()
+                .pb_3()
+                .when(self.agent_view.active, |d| {
+                    d.w_full()
+                        .max_w(px(super::agent_view::CHAT_WIDTH))
+                        .mx_auto()
+                });
+        // The Agent view has a pane of its own for them.
+        let changes_beside = self.agent_view.active && self.agent_view.changes;
         if let Some(a) = self.approval_bar(cx) {
             foot = foot.child(a);
         }
-        if let Some(p) = self.changes_panel(window, cx) {
-            foot = foot.child(p);
+        if !changes_beside {
+            if let Some(p) = self.changes_panel(false, window, cx) {
+                foot = foot.child(p);
+            }
         }
         if let Some(r) = self.retry_bar(cx) {
             foot = foot.child(r);
@@ -468,8 +504,7 @@ impl Workbench {
         }
         foot = foot.child(composer);
 
-        let dock = self.panel_layout().chat;
-        super::docking::edge_border(div().size_full().flex().flex_col(), dock)
+        self.panel_edge(div().size_full().flex().flex_col(), Panel::Chat)
             .border_color(theme.border)
             .child(header)
             .child(center)
@@ -859,7 +894,6 @@ impl Workbench {
         Some(bar.into_any_element())
     }
 
-    /// Files the agent changed in its latest turn, with diff and revert.
     /// What the hover card of a changed file shows, read when the hover starts.
     pub(crate) fn change_preview(&self, i: usize) -> Option<super::change_preview::ChangePreview> {
         let c = self.shown_changes().get(i)?;
@@ -896,13 +930,22 @@ impl Workbench {
         cx.notify();
     }
 
-    fn changes_panel(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// Files the agent changed in its latest turn, with diff and revert. `pane`: it fills a pane
+    /// of its own (the Agent view) instead of sitting above the message box.
+    pub(super) fn changes_panel(
+        &self,
+        pane: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let changes = self.shown_changes();
         if changes.is_empty() {
             return None;
         }
         let theme = cx.theme().clone();
-        let folded = self.changes_folded;
+        let folded = self.changes_folded && !pane;
+        // With the room of a pane a handful of diffs are open from the start.
+        let unfolded = pane && changes.len() <= PANE_DIFFS;
         let count = |sign: char| -> usize {
             changes
                 .iter()
@@ -915,18 +958,20 @@ impl Workbench {
             .flex()
             .items_center()
             .gap_2()
-            .cursor_pointer()
             .text_xs()
             .text_color(theme.muted_foreground)
-            .on_click(cx.listener(|this, _, _w, cx| this.toggle_changes_folded(cx)))
-            .child(
-                Icon::new(if folded {
-                    IconName::ChevronRight
-                } else {
-                    IconName::ChevronDown
-                })
-                .with_size(Size::XSmall),
-            )
+            .when(!pane, |d| {
+                d.cursor_pointer()
+                    .on_click(cx.listener(|this, _, _w, cx| this.toggle_changes_folded(cx)))
+                    .child(
+                        Icon::new(if folded {
+                            IconName::ChevronRight
+                        } else {
+                            IconName::ChevronDown
+                        })
+                        .with_size(Size::XSmall),
+                    )
+            })
             .child(
                 div()
                     .flex_1()
@@ -937,7 +982,7 @@ impl Workbench {
             )
             .children(self.proof_summary())
             // Folded: the totals stand in for the per-file rows.
-            .when(folded, |d| {
+            .when(folded || pane, |d| {
                 d.child(
                     div()
                         .text_color(theme.success)
@@ -954,10 +999,12 @@ impl Workbench {
             .flex_col()
             .gap_1p5()
             .p_3()
-            .rounded_xl()
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.secondary)
+            .when(!pane, |d| {
+                d.rounded_xl()
+                    .border_1()
+                    .border_color(theme.border)
+                    .bg(theme.secondary)
+            })
             .child(header);
         if folded {
             return Some(col.into_any_element());
@@ -977,6 +1024,7 @@ impl Workbench {
                 (false, true) => " (new)",
                 _ => "",
             };
+            let show_diff = c.show_diff.unwrap_or(unfolded && !c.reverted);
             let path = c.path.clone();
             // The card reads the change when it opens, so nothing is copied per render.
             let me = cx.entity().downgrade();
@@ -992,7 +1040,7 @@ impl Workbench {
                 .items_center()
                 .gap_2()
                 .child(
-                    Icon::new(if c.show_diff {
+                    Icon::new(if show_diff {
                         IconName::ChevronDown
                     } else {
                         IconName::ChevronRight
@@ -1013,7 +1061,7 @@ impl Workbench {
                         .on_click(cx.listener(move |this, _, _w, cx| {
                             let rows = this.current.and_then(|id| this.changes.get_mut(&id));
                             if let Some(c) = rows.and_then(|r| r.get_mut(i)) {
-                                c.show_diff = !c.show_diff;
+                                c.show_diff = Some(!show_diff);
                                 cx.notify();
                             }
                         }))
@@ -1055,15 +1103,19 @@ impl Workbench {
                     );
             }
             col = col.child(line);
-            if c.show_diff {
+            if show_diff {
                 let mut lines = div()
                     .id(("diff", i))
-                    .max_h(px(220.))
+                    .max_h(px(if pane { 480. } else { 220. }))
                     .overflow_y_scroll()
                     .p_2()
                     .pr_4() // room for the scroll bar
                     .rounded_md()
-                    .bg(theme.background)
+                    .bg(if pane {
+                        theme.secondary
+                    } else {
+                        theme.background
+                    })
                     .font_family(theme.mono_font_family.clone())
                     .text_xs();
                 let line_color = |l: &str| match l.chars().next() {

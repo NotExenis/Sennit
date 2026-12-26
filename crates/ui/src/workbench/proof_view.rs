@@ -752,7 +752,7 @@ mod tests {
                     (agents::Hunk { lines }, *undone)
                 })
                 .collect(),
-            show_diff: false,
+            show_diff: None,
             reverted: false,
         }
     }

@@ -178,6 +178,23 @@ them; without a folder it shows all. A chat of another local project keeps worki
 (`other_folder_of`), also when it is opened or its queued messages are sent while another one is open.
 Chats from before the column got the folder their agent last worked in.
 
+### Agent view
+
+The window has two arrangements, switched in the title bar or with Ctrl+E: the editor with its docked
+panels (`workbench/docking.rs`), and the Agent view (`workbench/agent_view.rs`) with the chat list on
+the left, the open chat in the middle (the terminal can sit under it) and the files it changed on the
+right. Both show the same chats and use the same parts (`view_chat`, `sidebar_chats`, `changes_panel`).
+
+- Each keeps its own layout. The Agent view's is `ui/agent_view.rs`, one setting (`agent_view`) with
+  which of the two is on screen, its panes, widths and terminal; the editor's stays in the session. So
+  nothing done in one may change the other: `show_chat_pane` does nothing in the Agent view
+  (`open_chat_pane` is the editor's panel itself), and `show_terminal` belongs to the one on screen,
+  with the other's kept in `editor_terminal` or `AgentView::terminal`.
+- The setting is written when something changes and again when a window closes, so the next start
+  follows the window closed last. Starting with files opens the editor.
+- Whatever needs the editor (opening a file, the file tree, search, Source Control) goes back to it
+  through `leave_agent_view`. Editor commands and the keyboard never reach a file out of sight.
+
 ### Stopped replies and errors
 
 A reply that is stopped, or that the app closes on, ends in `Workbench::cut_off`: it stores the session

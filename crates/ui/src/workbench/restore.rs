@@ -96,7 +96,12 @@ impl Workbench {
             chats: self.open_chats.iter().filter_map(|t| t.id).collect(),
             unsent: self.unsent(cx),
             chat_open: self.chat_visible(),
-            terminal_open: self.show_terminal && self.terminal.is_some(),
+            terminal_open: self.terminal.is_some()
+                && if self.agent_view.active {
+                    self.editor_terminal
+                } else {
+                    self.show_terminal
+                },
             window: Some(SavedWindow {
                 width: f32::from(window.0.size.width),
                 height: f32::from(window.0.size.height),
@@ -107,6 +112,7 @@ impl Workbench {
 
     /// Stores what is open, if it changed since the last save. Cheap enough for the 2 s tick.
     pub(crate) fn save_session(&mut self, window: &Window, cx: &App) {
+        self.save_agent_view(false, cx);
         if self.restoring {
             return;
         }
@@ -217,7 +223,7 @@ impl Workbench {
                 }
                 if let Some(i) = this.tabs.iter().position(|x| x.path == active_path) {
                     this.active = i;
-                    if this.tabs[i].image.is_none() {
+                    if this.tabs[i].image.is_none() && !this.agent_view.active {
                         let editor = this.tabs[i].editor.clone();
                         editor.update(cx, |e, cx| e.focus(window, cx));
                     }

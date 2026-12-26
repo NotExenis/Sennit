@@ -1048,265 +1048,263 @@ impl Workbench {
             }
         };
 
-        let dock = self.panel_layout().terminal;
-        super::docking::edge_border(div().size_full().flex().flex_col(), dock)
-            .bg(hsla_of(DEFAULT_BG))
-            .border_color(theme.border)
-            .child({
-                let mut strip = div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .overflow_hidden();
-                for (id, title, active) in self.terminal_tab_list() {
-                    let ids = (id as usize) * 10;
-                    let shown = active || Some(id) == split_id;
-                    let lifted = self.dragging_term == Some(id);
-                    let me = cx.entity().downgrade();
-                    strip = strip.child(
-                        div()
-                            .id(("term-tab", id as usize))
-                            .flex()
-                            .items_center()
-                            .gap_1()
-                            .h(px(22.))
-                            .pl_2()
-                            .pr_0p5()
-                            .rounded_md()
-                            .text_xs()
-                            .cursor_pointer()
-                            .when(active, |d| {
-                                d.bg(theme.list_active).text_color(theme.foreground)
-                            })
-                            .when(!active && shown, |d| {
-                                d.bg(theme.list_hover).text_color(theme.foreground)
-                            })
-                            .when(!shown, |d| {
-                                d.text_color(theme.muted_foreground)
-                                    .hover(|d| d.bg(theme.list_hover))
-                            })
-                            // Drag a tab onto another one to put it in that slot. Only the
-                            // terminal's own tab bar accepts it.
-                            .when(lifted, |d| d.opacity(0.45))
-                            .on_drag(
-                                super::tab_drag::DraggedTermTab {
-                                    id,
-                                    title: title.clone(),
-                                },
-                                move |d, grab, _, cx| {
-                                    me.update(cx, |this, cx| {
-                                        this.dragging_term = Some(d.id);
-                                        cx.notify();
-                                    })
-                                    .ok();
-                                    cx.new(|_| super::tab_drag::TabGhost(d.title.clone(), grab))
-                                },
+        self.panel_edge(
+            div().size_full().flex().flex_col(),
+            crate::layout::Panel::Terminal,
+        )
+        .bg(hsla_of(DEFAULT_BG))
+        .border_color(theme.border)
+        .child({
+            let mut strip = div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap_1()
+                .overflow_hidden();
+            for (id, title, active) in self.terminal_tab_list() {
+                let ids = (id as usize) * 10;
+                let shown = active || Some(id) == split_id;
+                let lifted = self.dragging_term == Some(id);
+                let me = cx.entity().downgrade();
+                strip = strip.child(
+                    div()
+                        .id(("term-tab", id as usize))
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .h(px(22.))
+                        .pl_2()
+                        .pr_0p5()
+                        .rounded_md()
+                        .text_xs()
+                        .cursor_pointer()
+                        .when(active, |d| {
+                            d.bg(theme.list_active).text_color(theme.foreground)
+                        })
+                        .when(!active && shown, |d| {
+                            d.bg(theme.list_hover).text_color(theme.foreground)
+                        })
+                        .when(!shown, |d| {
+                            d.text_color(theme.muted_foreground)
+                                .hover(|d| d.bg(theme.list_hover))
+                        })
+                        // Drag a tab onto another one to put it in that slot. Only the
+                        // terminal's own tab bar accepts it.
+                        .when(lifted, |d| d.opacity(0.45))
+                        .on_drag(
+                            super::tab_drag::DraggedTermTab {
+                                id,
+                                title: title.clone(),
+                            },
+                            move |d, grab, _, cx| {
+                                me.update(cx, |this, cx| {
+                                    this.dragging_term = Some(d.id);
+                                    cx.notify();
+                                })
+                                .ok();
+                                cx.new(|_| super::tab_drag::TabGhost(d.title.clone(), grab))
+                            },
+                        )
+                        .drag_over::<super::tab_drag::DraggedTermTab>(move |s, d, _, _| {
+                            if d.id == id {
+                                s
+                            } else {
+                                s.bg(tint)
+                            }
+                        })
+                        .on_drop(cx.listener(
+                            move |this, d: &super::tab_drag::DraggedTermTab, _w, cx| {
+                                this.move_terminal_tab(d.id, Some(id), cx)
+                            },
+                        ))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.switch_terminal(id, window, cx)
+                        }))
+                        .on_mouse_up(
+                            MouseButton::Middle,
+                            cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.close_terminal(id, window, cx)
+                            }),
+                        )
+                        .child(title)
+                        .child(
+                            crate::widgets::icon_button(
+                                ("term-close", ids),
+                                gpui_kit::assets::IconName::X,
+                                "Close terminal",
                             )
-                            .drag_over::<super::tab_drag::DraggedTermTab>(move |s, d, _, _| {
-                                if d.id == id {
-                                    s
-                                } else {
-                                    s.bg(tint)
-                                }
+                            .xsmall()
+                            .on_click(cx.listener(
+                                move |this, _, window, cx| this.close_terminal(id, window, cx),
+                            )),
+                        ),
+                );
+            }
+            div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .px_2()
+                .py_1()
+                .child(
+                    strip.child(
+                        // Empty space after the last tab: dropping there moves it last.
+                        div()
+                            .id("term-tabs-end")
+                            .flex_1()
+                            .min_w(px(24.))
+                            .h(px(22.))
+                            .rounded_md()
+                            .drag_over::<super::tab_drag::DraggedTermTab>(move |s, _, _, _| {
+                                s.bg(tint)
                             })
                             .on_drop(cx.listener(
-                                move |this, d: &super::tab_drag::DraggedTermTab, _w, cx| {
-                                    this.move_terminal_tab(d.id, Some(id), cx)
+                                |this, d: &super::tab_drag::DraggedTermTab, _w, cx| {
+                                    this.move_terminal_tab(d.id, None, cx)
                                 },
-                            ))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.switch_terminal(id, window, cx)
-                            }))
-                            .on_mouse_up(
-                                MouseButton::Middle,
-                                cx.listener(move |this, _, window, cx| {
-                                    cx.stop_propagation();
-                                    this.close_terminal(id, window, cx)
-                                }),
-                            )
-                            .child(title)
-                            .child(
-                                crate::widgets::icon_button(
-                                    ("term-close", ids),
-                                    gpui_kit::assets::IconName::X,
-                                    "Close terminal",
-                                )
-                                .xsmall()
-                                .on_click(cx.listener(
-                                    move |this, _, window, cx| this.close_terminal(id, window, cx),
-                                )),
-                            ),
-                    );
-                }
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .px_2()
-                    .py_1()
-                    .child(
-                        strip.child(
-                            // Empty space after the last tab: dropping there moves it last.
-                            div()
-                                .id("term-tabs-end")
-                                .flex_1()
-                                .min_w(px(24.))
-                                .h(px(22.))
-                                .rounded_md()
-                                .drag_over::<super::tab_drag::DraggedTermTab>(move |s, _, _, _| {
-                                    s.bg(tint)
-                                })
-                                .on_drop(cx.listener(
-                                    |this, d: &super::tab_drag::DraggedTermTab, _w, cx| {
-                                        this.move_terminal_tab(d.id, None, cx)
-                                    },
-                                )),
-                        ),
+                            )),
+                    ),
+                )
+                .child(
+                    crate::widgets::icon_button(
+                        "term-new",
+                        gpui_kit::assets::IconName::Plus,
+                        "New terminal (Ctrl+Shift+T)",
                     )
-                    .child(
-                        crate::widgets::icon_button(
-                            "term-new",
-                            gpui_kit::assets::IconName::Plus,
-                            "New terminal (Ctrl+Shift+T)",
-                        )
-                        .on_click(
-                            cx.listener(|this, _, window, cx| this.new_terminal_tab(window, cx)),
-                        ),
+                    .on_click(cx.listener(|this, _, window, cx| this.new_terminal_tab(window, cx))),
+                )
+                .child(
+                    crate::widgets::icon_button(
+                        "term-split",
+                        gpui_kit::assets::IconName::PanelRight,
+                        if split_id.is_some() {
+                            "Close the split"
+                        } else {
+                            "Split: a second terminal side by side"
+                        },
                     )
-                    .child(
-                        crate::widgets::icon_button(
-                            "term-split",
-                            gpui_kit::assets::IconName::PanelRight,
-                            if split_id.is_some() {
-                                "Close the split"
-                            } else {
-                                "Split: a second terminal side by side"
-                            },
-                        )
-                        .selected(split_id.is_some())
-                        .on_click(
-                            cx.listener(|this, _, window, cx| {
-                                this.toggle_terminal_split(window, cx)
-                            }),
-                        ),
+                    .selected(split_id.is_some())
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.toggle_terminal_split(window, cx)),
+                    ),
+                )
+                .child(
+                    crate::widgets::icon_button(
+                        "term-find",
+                        gpui_kit::assets::IconName::Search,
+                        "Search the output (Ctrl+Shift+F)",
                     )
-                    .child(
-                        crate::widgets::icon_button(
-                            "term-find",
-                            gpui_kit::assets::IconName::Search,
-                            "Search the output (Ctrl+Shift+F)",
-                        )
-                        .selected(self.term_search.is_some())
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            if this.term_search.is_some() {
-                                this.close_term_search(window, cx);
-                            } else {
-                                this.open_term_search(window, cx);
-                            }
+                    .selected(self.term_search.is_some())
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        if this.term_search.is_some() {
+                            this.close_term_search(window, cx);
+                        } else {
+                            this.open_term_search(window, cx);
+                        }
+                    })),
+                )
+                .child(
+                    Button::new("term-hide")
+                        .ghost()
+                        .xsmall()
+                        .label("Hide")
+                        .on_click(cx.listener(|this, _, _w, cx| {
+                            this.show_terminal = false;
+                            cx.notify();
                         })),
-                    )
-                    .child(
-                        Button::new("term-hide")
-                            .ghost()
-                            .xsmall()
-                            .label("Hide")
-                            .on_click(cx.listener(|this, _, _w, cx| {
-                                this.show_terminal = false;
-                                cx.notify();
-                            })),
-                    )
-            })
-            .children(self.term_search.as_ref().map(|search| {
-                let status = if search.matches.is_empty() {
-                    if self.term_search_input.read(cx).value().is_empty() {
-                        String::new()
-                    } else {
-                        "No matches".to_string()
-                    }
+                )
+        })
+        .children(self.term_search.as_ref().map(|search| {
+            let status = if search.matches.is_empty() {
+                if self.term_search_input.read(cx).value().is_empty() {
+                    String::new()
                 } else {
-                    format!("{} of {}", search.current + 1, search.matches.len())
-                };
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .px_2()
-                    .pb_1()
-                    .child(div().flex_1().child(Input::new(&self.term_search_input)))
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .min_w(px(64.))
-                            .child(status),
-                    )
-                    .child(
-                        crate::widgets::icon_button(
-                            "term-prev",
-                            gpui_kit::assets::IconName::ChevronUp,
-                            "Previous match",
-                        )
-                        .on_click(cx.listener(|this, _, _w, cx| this.step_term_search(false, cx))),
-                    )
-                    .child(
-                        crate::widgets::icon_button(
-                            "term-next",
-                            gpui_kit::assets::IconName::ChevronDown,
-                            "Next match",
-                        )
-                        .on_click(cx.listener(|this, _, _w, cx| this.step_term_search(true, cx))),
-                    )
-                    .child(
-                        crate::widgets::icon_button(
-                            "term-find-close",
-                            gpui_kit::assets::IconName::X,
-                            "Close search",
-                        )
-                        .on_click(
-                            cx.listener(|this, _, window, cx| this.close_term_search(window, cx)),
-                        ),
-                    )
-            }))
-            .child(
-                div().flex_1().min_h_0().px_2().pb_1().child(
-                    // Drop a terminal tab on the left or right half to split with it.
+                    "No matches".to_string()
+                }
+            } else {
+                format!("{} of {}", search.current + 1, search.matches.len())
+            };
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .px_2()
+                .pb_1()
+                .child(div().flex_1().child(Input::new(&self.term_search_input)))
+                .child(
                     div()
-                        .id("term-area")
-                        .relative()
-                        .size_full()
-                        .child(area)
-                        .on_drag_move(cx.listener(
-                            |this, e: &DragMoveEvent<super::tab_drag::DraggedTermTab>, _w, cx| {
-                                let p = e.event.position;
-                                // A single terminal has nothing to split with.
-                                let alone = this.term_tabs.is_empty();
-                                let hint = (!alone && e.bounds.contains(&p)).then(|| {
-                                    split_on_left(
-                                        f32::from(p.x),
-                                        f32::from(e.bounds.origin.x),
-                                        f32::from(e.bounds.size.width),
-                                    )
-                                });
-                                this.term_area = e.bounds;
-                                if hint != this.term_split_hint {
-                                    this.term_split_hint = hint;
-                                    cx.notify();
-                                }
-                            },
-                        ))
-                        .on_drop(cx.listener(
-                            |this, d: &super::tab_drag::DraggedTermTab, _w, cx| {
-                                if let Some(left) = this.term_split_hint {
-                                    this.split_terminal_with(d.id, left, cx);
-                                }
-                            },
-                        ))
-                        .children(split_hint),
-                ),
-            )
-            .into_any_element()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .min_w(px(64.))
+                        .child(status),
+                )
+                .child(
+                    crate::widgets::icon_button(
+                        "term-prev",
+                        gpui_kit::assets::IconName::ChevronUp,
+                        "Previous match",
+                    )
+                    .on_click(cx.listener(|this, _, _w, cx| this.step_term_search(false, cx))),
+                )
+                .child(
+                    crate::widgets::icon_button(
+                        "term-next",
+                        gpui_kit::assets::IconName::ChevronDown,
+                        "Next match",
+                    )
+                    .on_click(cx.listener(|this, _, _w, cx| this.step_term_search(true, cx))),
+                )
+                .child(
+                    crate::widgets::icon_button(
+                        "term-find-close",
+                        gpui_kit::assets::IconName::X,
+                        "Close search",
+                    )
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.close_term_search(window, cx)),
+                    ),
+                )
+        }))
+        .child(
+            div().flex_1().min_h_0().px_2().pb_1().child(
+                // Drop a terminal tab on the left or right half to split with it.
+                div()
+                    .id("term-area")
+                    .relative()
+                    .size_full()
+                    .child(area)
+                    .on_drag_move(cx.listener(
+                        |this, e: &DragMoveEvent<super::tab_drag::DraggedTermTab>, _w, cx| {
+                            let p = e.event.position;
+                            // A single terminal has nothing to split with.
+                            let alone = this.term_tabs.is_empty();
+                            let hint = (!alone && e.bounds.contains(&p)).then(|| {
+                                split_on_left(
+                                    f32::from(p.x),
+                                    f32::from(e.bounds.origin.x),
+                                    f32::from(e.bounds.size.width),
+                                )
+                            });
+                            this.term_area = e.bounds;
+                            if hint != this.term_split_hint {
+                                this.term_split_hint = hint;
+                                cx.notify();
+                            }
+                        },
+                    ))
+                    .on_drop(
+                        cx.listener(|this, d: &super::tab_drag::DraggedTermTab, _w, cx| {
+                            if let Some(left) = this.term_split_hint {
+                                this.split_terminal_with(d.id, left, cx);
+                            }
+                        }),
+                    )
+                    .children(split_hint),
+            ),
+        )
+        .into_any_element()
     }
 }
 

@@ -140,12 +140,26 @@ impl Workbench {
         self.show_chat && (!self.tabs.is_empty() || self.welcome_chat)
     }
 
+    /// Makes sure the chat can be seen. The Agent view always shows it, and there the editor's
+    /// own panel stays as the user left it.
     pub(crate) fn show_chat_pane(&mut self) {
+        if !self.agent_view.active {
+            self.open_chat_pane();
+        }
+    }
+
+    /// Opens the editor's chat panel.
+    pub(crate) fn open_chat_pane(&mut self) {
         self.show_chat = true;
         self.welcome_chat = true;
     }
 
     pub(crate) fn toggle_chat_pane(&mut self, cx: &mut Context<Self>) {
+        if self.agent_view.active {
+            // The chat itself is always there; the pane beside it is what can go.
+            self.toggle_agent_changes(cx);
+            return;
+        }
         if self.chat_visible() {
             if self.tabs.is_empty() {
                 self.welcome_chat = false;

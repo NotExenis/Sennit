@@ -402,6 +402,14 @@ pub static COMMANDS: &[Command] = &[
         wb::NewTerminal
     ),
     cmd!(
+        "toggle_agent_view",
+        "Switch between editor and agent view",
+        "View",
+        "secondary-e",
+        true,
+        wb::ToggleAgentView
+    ),
+    cmd!(
         "toggle_chat",
         "Toggle chat panel",
         "View",

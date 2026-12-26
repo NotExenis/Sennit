@@ -12,6 +12,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::*;
 use gpui_kit::component::text::TextView;
 use gpui_kit::component::*;
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use std::hash::{Hash, Hasher};
 use store::{Message, Role};
@@ -62,7 +63,7 @@ impl Render for ChatLog {
             return div().into_any_element();
         };
         // Copy what is needed so the workbench is not borrowed while building elements.
-        let (messages, first, streaming, show_tools, chat_font, busy, last_is_reply) = {
+        let (messages, first, streaming, show_tools, chat_font, busy, last_is_reply, wide) = {
             let wb = wb.read(cx);
             // A subagent's chat is only read, so its messages cannot be edited either.
             let busy = wb.run_here().is_some() || wb.shown_parent().is_some();
@@ -112,15 +113,16 @@ impl Render for ChatLog {
                 px(wb.settings.int("chat_font_size") as f32),
                 busy,
                 last_is_reply,
+                wb.agent_view.active,
             )
         };
 
         let mut log = div()
-            .text_size(chat_font)
-            .id("chat-log")
-            .size_full()
-            .overflow_y_scroll()
-            .track_scroll(&self.scroll)
+            .when(wide, |d| {
+                d.w_full()
+                    .max_w(px(super::agent_view::CHAT_WIDTH))
+                    .mx_auto()
+            })
             .flex()
             .flex_col()
             .gap_5()
@@ -196,7 +198,15 @@ impl Render for ChatLog {
                 cx,
             ));
         }
-        log.into_any_element()
+        // The whole width scrolls, also beside a column of limited width.
+        div()
+            .text_size(chat_font)
+            .id("chat-log")
+            .size_full()
+            .overflow_y_scroll()
+            .track_scroll(&self.scroll)
+            .child(log)
+            .into_any_element()
     }
 }
 
@@ -333,6 +343,7 @@ impl Workbench {
             (last.id, last.content.len()).hash(&mut h);
         }
         self.chat_visible.hash(&mut h);
+        self.agent_view.active.hash(&mut h);
         self.settings.bool("show_tool_calls").hash(&mut h);
         self.settings.int("chat_font_size").hash(&mut h);
         let theme = cx.theme();

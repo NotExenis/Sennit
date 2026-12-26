@@ -1,3 +1,4 @@
+use super::chat_tabs::ChatState;
 use super::files::file_name;
 use super::fs_ops::{DragGhost, DraggedPath};
 use super::{FsKind, Screen, SidebarMode, Status, Workbench};
@@ -30,8 +31,7 @@ impl Workbench {
     pub(crate) fn view_rail(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let on_bench = self.screen == Screen::Workbench;
-        let shown = self.sidebar_shown();
-        let mode = |this: &Self, m: SidebarMode| on_bench && shown && this.sidebar == m;
+        let mode = |this: &Self, m: SidebarMode| on_bench && this.rail_shows(m);
         let files = mode(self, SidebarMode::Files);
         let search = mode(self, SidebarMode::Search);
         let chats = mode(self, SidebarMode::Chats);
@@ -197,11 +197,23 @@ impl Workbench {
 
     /// Clicking the rail icon of the side bar view already showing hides the side bar.
     fn rail_hides(&self, mode: SidebarMode) -> bool {
-        self.screen == Screen::Workbench && self.sidebar_shown() && self.sidebar == mode
+        self.screen == Screen::Workbench && self.rail_shows(mode)
+    }
+
+    /// Whether this side bar view is open; the Agent view only has the chats.
+    fn rail_shows(&self, mode: SidebarMode) -> bool {
+        if self.agent_view.active {
+            return mode == SidebarMode::Chats && self.agent_view.list;
+        }
+        self.sidebar_shown() && self.sidebar == mode
     }
 
     fn rail_sidebar(&mut self, mode: SidebarMode, cx: &mut Context<Self>) {
         if self.rail_hides(mode) {
+            if self.agent_view.active {
+                self.show_agent_list(false, cx);
+                return;
+            }
             self.sidebar_closed = true;
             cx.notify();
         } else {
@@ -222,12 +234,14 @@ impl Workbench {
             SidebarMode::Git => self.sidebar_git(cx).into_any_element(),
         };
         // Its size comes from the dock it sits in (see `docking.rs`).
-        let dock = self.panel_layout().sidebar;
-        super::docking::edge_border(div().size_full().flex().flex_col(), dock)
-            .bg(theme.sidebar)
-            .text_color(theme.sidebar_foreground)
-            .border_color(theme.sidebar_border)
-            .child(div().flex_1().min_h_0().child(body))
+        self.panel_edge(
+            div().size_full().flex().flex_col(),
+            crate::layout::Panel::Sidebar,
+        )
+        .bg(theme.sidebar)
+        .text_color(theme.sidebar_foreground)
+        .border_color(theme.sidebar_border)
+        .child(div().flex_1().min_h_0().child(body))
     }
 
     /// Heading row of a sidebar section with room for icon actions on the right.
@@ -254,7 +268,11 @@ impl Workbench {
             .child(actions)
     }
 
-    fn sidebar_chats(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn sidebar_chats(
+        &mut self,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let theme = cx.theme().clone();
         let mut list = div()
             .id("chat-list")
@@ -422,6 +440,21 @@ impl Workbench {
                     .min_w_0()
                     .truncate()
                     .child(chat.title.clone()),
+            )
+            // With the room of the Agent view the mark is also said in words.
+            .children(
+                self.agent_view
+                    .active
+                    .then(|| self.chat_state(id))
+                    .and_then(|state| {
+                        let (word, color) = match state {
+                            ChatState::Idle => return None,
+                            ChatState::Working => ("Working", theme.muted_foreground),
+                            ChatState::Asking => ("Needs you", theme.warning),
+                            ChatState::Unread => ("Done", theme.success),
+                        };
+                        Some(div().flex_none().text_xs().text_color(color).child(word))
+                    }),
             )
             .children(from.map(|name| {
                 div()
@@ -875,6 +908,11 @@ impl Workbench {
             })
             .unwrap_or_else(|| "No folder open".into());
         let terminal_on = self.show_terminal && self.terminal.is_some();
+        let side_open = if self.agent_view.active {
+            self.agent_view.changes
+        } else {
+            self.chat_visible()
+        };
         let edits_color = if self.allow_edits {
             theme.success
         } else {
@@ -952,6 +990,7 @@ impl Workbench {
                     .tooltip("Close the ssh connection and return to local files")
                     .on_click(cx.listener(|this, _, window, cx| this.disconnect_remote(window, cx)))
             }))
+            .child(self.view_switch(cx))
             .child(
                 Button::new("allow-edits")
                     .ghost()
@@ -975,14 +1014,18 @@ impl Workbench {
             .child(
                 icon_button(
                     "toggle-chat",
-                    if self.chat_visible() {
+                    if side_open {
                         IconName::PanelRightClose
                     } else {
                         IconName::PanelRightOpen
                     },
-                    "Toggle chat panel",
+                    if self.agent_view.active {
+                        "Toggle the changes"
+                    } else {
+                        "Toggle chat panel"
+                    },
                 )
-                .selected(self.chat_visible())
+                .selected(side_open)
                 .on_click(cx.listener(|this, _, _w, cx| this.toggle_chat_pane(cx))),
             );
         // The close button must honor the unsaved-changes guard (the default would
@@ -1042,7 +1085,12 @@ impl Workbench {
             let tip = eff.map(|e| format!("{name}\n{}", e.details()));
             Some((text, tip))
         });
-        let file = self.tabs.get(self.active).map(|t| {
+        // The open file, unless the Agent view is there instead of it.
+        let shown_tab = self
+            .tabs
+            .get(self.active)
+            .filter(|_| !self.agent_view.active);
+        let file = shown_tab.map(|t| {
             let rel = self
                 .workspace
                 .as_deref()
@@ -1056,15 +1104,11 @@ impl Workbench {
             }
         });
         // Files not stored as plain UTF-8 say so; a click saves them as UTF-8 from then on.
-        let encoding = self
-            .tabs
-            .get(self.active)
+        let encoding = shown_tab
             .filter(|t| t.image.is_none() && t.encoding != crate::encoding::Encoding::Utf8)
             .map(|t| t.encoding.label());
         // How the active file is indented; the menu changes it for this tab.
-        let indent = self
-            .tabs
-            .get(self.active)
+        let indent = shown_tab
             .filter(|t| t.image.is_none())
             .map(|t| indent_menu(t.applied.hard_tabs, t.applied.tab_size, cx));
         let branch = self.git.as_ref().map(|g| {

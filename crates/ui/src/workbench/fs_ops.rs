@@ -171,6 +171,8 @@ impl Workbench {
             cx.notify();
             return;
         };
+        // The tree, where the name is typed, is part of the editor.
+        self.leave_agent_view(cx);
         let sel = self.tree_selected.clone();
         let base = match &sel {
             Some(p) if self.path_is_dir(p) => p.clone(),

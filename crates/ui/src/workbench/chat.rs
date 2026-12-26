@@ -1322,7 +1322,7 @@ impl Workbench {
                 created: change.created,
                 diff: change.diff,
                 hunks: change.hunks.into_iter().map(|h| (h, false)).collect(),
-                show_diff: false,
+                show_diff: None,
                 reverted: false,
             }),
         }
@@ -1482,7 +1482,7 @@ impl Workbench {
                     let rows = this.changes.get_mut(&chat_id);
                     if let Some(c) = rows.and_then(|r| r.iter_mut().find(|c| c.path == path)) {
                         c.reverted = true;
-                        c.show_diff = false;
+                        c.show_diff = Some(false);
                     }
                     this.proof_outdated(chat_id);
                     this.editor_notice.clear();
@@ -2044,7 +2044,7 @@ mod tests {
             created: false,
             diff: vec![],
             hunks: vec![],
-            show_diff: false,
+            show_diff: None,
             reverted,
         };
         let mut changes = std::collections::HashMap::new();

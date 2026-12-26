@@ -9,6 +9,7 @@ use std::path::PathBuf;
 use store::{Account, Chat, Db, Message as ChatMessage, UsageRecord};
 
 mod accounts;
+mod agent_view;
 pub(crate) mod assistant;
 mod assistant_view;
 mod attempts_view;
@@ -134,6 +135,7 @@ actions!(
         PreviousChat,
         CloseChatTab,
         ToggleChatPane,
+        ToggleAgentView,
         ToggleEdits,
         ShowAccounts,
         ShowSkills,
@@ -225,7 +227,8 @@ pub struct ChangeRow {
     pub diff: Vec<String>,
     /// The separate hunks of the changes, each of which can be undone alone.
     pub hunks: Vec<(agents::Hunk, bool)>,
-    pub show_diff: bool,
+    /// Whether the user unfolded or folded its diff; `None` leaves it to the panel.
+    pub show_diff: Option<bool>,
     pub reverted: bool,
 }
 
@@ -728,6 +731,13 @@ pub struct Workbench {
     pub(crate) all_chats: bool,
     /// The chat's "Agent changed N files" panel shows only its header (setting `changes_folded`).
     pub(crate) changes_folded: bool,
+    /// The Agent view: whether it is shown and what it remembers, and the JSON last written.
+    pub(crate) agent_view: crate::agent_view::AgentView,
+    pub(crate) agent_view_saved: String,
+    pub(crate) agent_layout: Entity<gpui_kit::component::resizable::ResizableState>,
+    pub(crate) agent_term_layout: Entity<gpui_kit::component::resizable::ResizableState>,
+    /// Whether the editor shows the terminal, while the Agent view is on screen.
+    pub(crate) editor_terminal: bool,
 }
 
 /// The app's data folder (database, account folders, skills, extensions).
@@ -1205,6 +1215,11 @@ impl Workbench {
             all_chats: false,
             restoring: false,
             changes_folded: false,
+            agent_view: Default::default(),
+            agent_view_saved: String::new(),
+            agent_layout: cx.new(|_| Default::default()),
+            agent_term_layout: cx.new(|_| Default::default()),
+            editor_terminal: false,
         };
         this.changes_folded = this
             .db
@@ -1375,6 +1390,14 @@ impl Workbench {
                 None => this.restore_session(session, window, cx),
             }
         }
+        // After the editor's own state is back: the view that was on screen last.
+        let saved = this.db.get_setting(crate::agent_view::SETTING);
+        this.agent_view_saved = saved.ok().flatten().unwrap_or_default();
+        this.agent_view = crate::agent_view::AgentView::from_json(&this.agent_view_saved);
+        // Files it was started with are opened in the editor.
+        if std::mem::take(&mut this.agent_view.active) && !with_files {
+            this.enter_agent_view(window, cx);
+        }
         this.start_recovery(window, cx);
         this.inspect_all_attempts(window, cx);
         let data = this.root.clone();
@@ -1387,6 +1410,7 @@ impl Workbench {
             Ok("hosts") => this.screen = Screen::Hosts,
             Ok("settings") => this.screen = Screen::Settings,
             Ok("extensions") => this.screen = Screen::Extensions,
+            Ok("agent") => this.enter_agent_view(window, cx),
             Ok("attempts") => this.open_attempts(window, cx),
             // Opens the remote folder dialog against a host that does not exist (layout check).
             Ok("rfdialog") => {
@@ -1480,6 +1504,9 @@ impl Render for Workbench {
             Screen::Settings => self.view_settings(window, cx).into_any_element(),
             Screen::Extensions => self.view_extensions(cx).into_any_element(),
             Screen::Attempts => self.view_attempts(cx).into_any_element(),
+            Screen::Workbench if self.agent_view.active => {
+                self.view_agent(terminal_open, window, cx)
+            }
             Screen::Workbench => self.view_docked(chat_open, terminal_open, window, cx),
         };
 
@@ -1498,7 +1525,15 @@ impl Render for Workbench {
             .on_action(
                 cx.listener(|this, _: &CloseFolder, window, cx| this.close_folder(window, cx)),
             )
+            .on_action(cx.listener(|this, _: &ToggleAgentView, window, cx| {
+                this.toggle_agent_view(window, cx)
+            }))
             .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
+                // The files are out of sight there; the chat is what is open.
+                if this.agent_view.active && this.screen == Screen::Workbench {
+                    this.close_chat_tab(this.current, window, cx);
+                    return;
+                }
                 if let Some(i) = this.focused_tab(window, cx) {
                     this.close_tab(i, window, cx);
                 }

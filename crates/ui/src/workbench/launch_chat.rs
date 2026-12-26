@@ -58,6 +58,7 @@ impl Workbench {
         // A prompt meant for another chat or account is not sent, only filled in.
         let mut send = !matches!((&start.resume, found), (Some(Resume::Find(_)), None));
         if start.resume == Some(Resume::Pick) {
+            self.agent_view.list = true;
             self.sidebar = SidebarMode::Chats;
             self.sidebar_wanted = true;
             self.sidebar_closed = false;

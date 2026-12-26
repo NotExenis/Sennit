@@ -28,6 +28,7 @@ Working notes on where the project is going. Not a promise.
   servers, snippet tab stops, state between calls, a gallery with signatures.
 - Remote: trash instead of permanent delete, agent shell commands on the server.
 
+- Agent view: the changed files of a reply are only kept until Sennit closes, so that pane starts empty.
 - Proof view: show how much of each attempt is proven on the Attempts page; changes an agent made with
   shell commands (only edits its CLI reports are checked now).
 

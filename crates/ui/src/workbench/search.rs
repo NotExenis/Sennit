@@ -12,6 +12,7 @@ use gpui_kit::*;
 
 impl Workbench {
     pub(crate) fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave_agent_view(cx);
         self.sidebar = SidebarMode::Search;
         self.search_files_input
             .update(cx, |s, cx| s.focus(window, cx));

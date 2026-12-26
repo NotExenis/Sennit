@@ -99,6 +99,8 @@ impl Workbench {
             .iter()
             .position(|t| t.editor.focus_handle(cx).contains_focused(window, cx))
             .or_else(|| (self.active < self.tabs.len()).then_some(self.active))
+            // Commands never change a file that is not on screen.
+            .filter(|_| !self.agent_view.active)
     }
 
     /// `focused_tab`, unless that is an image tab (which has no text to edit).

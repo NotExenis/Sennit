@@ -518,6 +518,7 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.leave_agent_view(cx);
         // Opening for real cancels a preview that is still being read.
         self.preview_request = None;
         if let Some(i) = self.tabs.iter().position(|t| t.path == path) {
@@ -707,6 +708,7 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.leave_agent_view(cx);
         if let Some(i) = self.tabs.iter().position(|t| t.path == path) {
             self.preview_request = None;
             self.activate_tab(i, cx);
@@ -904,7 +906,9 @@ impl Workbench {
             editor.update(cx, |s, cx| {
                 s.set_cursor_position(Position::new(line as u32, 0), window, cx)
             });
-            editor.update(cx, |s, cx| s.focus(window, cx));
+            if !self.agent_view.active {
+                editor.update(cx, |s, cx| s.focus(window, cx));
+            }
         }
     }
 
@@ -1420,6 +1424,9 @@ impl Workbench {
     }
 
     pub(crate) fn show_sidebar(&mut self, mode: SidebarMode, cx: &mut Context<Self>) {
+        if self.agent_view_sidebar(mode, cx) {
+            return;
+        }
         self.sidebar = mode;
         self.screen = Screen::Workbench;
         self.sidebar_wanted = true;
@@ -1438,6 +1445,7 @@ impl Workbench {
             .collect();
         if dirty.is_empty() || self.quit_armed {
             self.save_running(cx);
+            self.save_agent_view(true, cx);
             self.drop_copies();
             self.mount = None; // unmount any sshfs mount before the window closes
             if let Some(r) = &self.remote {
