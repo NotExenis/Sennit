@@ -10,7 +10,7 @@ the command and asks before it runs one.
 Claude knows about the pane only with the extension **Panes**, which comes with the app: install it on the
 Extensions page. To give a program to others, make it [an extension](EXTENSIONS.md#programs-for-the-pane).
 
-Used in the real app on Windows only so far. On Linux and macOS the tests pass, but nobody has used it there yet.
+Used in the real app on Windows and Linux so far. On macOS the tests pass, but nobody has used it there yet.
 
 - [Quick start](#quick-start) and [pane.toml](#panetoml)
 - [Life of a program](#life-of-a-program) and [what a program cannot do](#what-a-program-cannot-do)

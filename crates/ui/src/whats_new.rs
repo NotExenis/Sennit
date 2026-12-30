@@ -14,6 +14,26 @@ pub struct Notes {
 /// Newest first. Every release has an entry (a test compares the first one with `Cargo.toml`).
 pub const RELEASES: &[Notes] = &[
 Notes {
+    version: "0.1.32",
+    items: &[
+        (
+            "Panes: programs beside your chat",
+            "A program can fill a column next to the chat, such as a chart to point at or test \
+             results. Install Panes on the Extensions page and Claude can open, write and use them.",
+        ),
+        (
+            "You decide what runs",
+            "Sennit shows a pane program's command and asks before it runs. The program has no \
+             internet. Your programs are under Settings > Panes.",
+        ),
+        (
+            "Better suggestions while typing",
+            "The description now stands next to the list. Functions, loops and other basic blocks \
+             are offered in eleven languages, also without a language server.",
+        ),
+    ],
+},
+Notes {
     version: "0.1.31",
     items: &[
         (

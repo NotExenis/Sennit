@@ -360,7 +360,7 @@ Not available in the Flatpak version. Used in the real app on Windows only so fa
 | Claude CLI | yes | yes (native installer) | yes |
 | Cursor CLI | yes | **no** (Cursor ships no Windows CLI) | yes |
 | OpenAI Codex CLI (ChatGPT sign-in) | yes | OpenAI calls native Windows experimental | yes |
-| Panes (your own programs) | tests pass; **not yet used by hand** | yes (tried by hand) | tests pass; **not yet used by hand** |
+| Panes (your own programs) | yes (tried by hand) | yes (tried by hand) | tests pass; **not yet used by hand** |
 | SSH remote (files, search, terminal) | yes | yes, **key/agent logins only** (OpenSSH for Windows cannot share a connection) | yes |
 | AI on remote folders (`sshfs`) | yes | no | needs macFUSE (untested) |
 
