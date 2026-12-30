@@ -1,6 +1,7 @@
 //! Extensions in the app: installing (with a review of what the checks found), loading what
 //! enabled extensions contribute (themes, snippets, completions, hover, definitions, commands), and the page.
 use super::market::{matches, Show};
+use super::panes::from_ext::{self, Found};
 use super::suggestions::Suggest;
 use super::{Screen, Workbench};
 use crate::bridge;
@@ -63,6 +64,7 @@ pub(crate) struct ExtState {
     pub themes: Vec<ExtTheme>,
     pub commands: Vec<ExtCommand>,
     pub modules: Vec<ExtModule>,
+    pub panes: Found,
     pub problems: Vec<String>,
 }
 
@@ -74,6 +76,7 @@ impl Default for ExtState {
             themes: Vec::new(),
             commands: Vec::new(),
             modules: Vec::new(),
+            panes: Found::default(),
             problems: Vec::new(),
         }
     }
@@ -90,9 +93,10 @@ pub(crate) fn load_state(list: &[Installed]) -> ExtState {
                 .push(format!("{}: not loaded ({why})", inst.manifest.name));
             continue;
         }
-        if !inst.enabled {
+        if !inst.enabled || !extensions::missing(list, inst).is_empty() {
             continue;
         }
+        st.panes.add(inst, &mut st.problems);
         let mut module_ok = false;
         match inst.module_bytes() {
             Ok(Some(bytes)) => match rt.load(&id, &bytes, &inst.granted) {
@@ -171,6 +175,37 @@ pub(crate) fn when_matches(when: Option<&str>, path: &Path, is_dir: bool) -> boo
     }
 }
 
+/// What Claude will be told, for the user to read.
+fn told_text(text: &str, theme: &Theme) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .child(
+            div()
+                .text_sm()
+                .font_weight(FontWeight::MEDIUM)
+                .child("Claude will be told:"),
+        )
+        .child(
+            div()
+                .id("ext-told")
+                .max_h(px(160.))
+                .overflow_y_scroll()
+                .p_2()
+                .corners_md()
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.background)
+                .text_xs()
+                .text_color(theme.foreground)
+                .children(text.lines().map(|line| {
+                    let line = if line.is_empty() { " " } else { line };
+                    div().min_w_0().child(line.to_owned())
+                })),
+        )
+}
+
 fn risk_color(r: Risk, theme: &Theme) -> Hsla {
     match r {
         Risk::Low => theme.success,
@@ -213,6 +248,7 @@ impl Workbench {
         self.refresh_look(cx);
         self.load_ext_settings(window, cx);
         self.sync_ext_keys(cx);
+        self.follow_extensions(cx);
         cx.notify();
     }
 
@@ -457,13 +493,17 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        match extensions::uninstall(&self.ext_root, id) {
-            Ok(()) => self.forget_ext(id),
-            Err(e) => self.ext_notice = e,
+        let removed = extensions::uninstall(&self.ext_root, id);
+        if removed.is_ok() {
+            self.forget_ext(id);
         }
         self.ext_logs.remove(id);
         // A removed extension's theme must not stay selected.
         self.reload_extensions(window, cx);
+        match removed {
+            Ok(()) => self.forget_programs_of(id, cx),
+            Err(e) => self.ext_notice = e,
+        }
     }
 
     // ---- running commands ----
@@ -722,33 +762,37 @@ impl Workbench {
                             .text_xs()
                             .text_color(theme.muted_foreground)
                             .child(format!(
-                                "{} files, {} · {} theme(s), {} snippet(s), {} command(s){}{}{}{}",
-                                p.files.len(),
-                                human_size(p.total_size),
-                                p.theme_names.len(),
-                                p.snippet_count,
-                                m.contributes.commands.len(),
-                                if m.contributes.completions.is_some() {
-                                    ", completions"
-                                } else {
-                                    ""
-                                },
-                                if m.contributes.hover.is_some() {
-                                    ", hover"
-                                } else {
-                                    ""
-                                },
-                                if m.contributes.definitions.is_some() {
-                                    ", go to definition"
-                                } else {
-                                    ""
-                                },
-                                if m.license.is_empty() {
-                                    String::new()
-                                } else {
-                                    format!(" · {}", m.license)
-                                },
-                            )),
+                            "{} files, {} · {} theme(s), {} snippet(s), {} command(s){}{}{}{}{}",
+                            p.files.len(),
+                            human_size(p.total_size),
+                            p.theme_names.len(),
+                            p.snippet_count,
+                            m.contributes.commands.len(),
+                            if m.contributes.completions.is_some() {
+                                ", completions"
+                            } else {
+                                ""
+                            },
+                            if m.contributes.hover.is_some() {
+                                ", hover"
+                            } else {
+                                ""
+                            },
+                            if m.contributes.definitions.is_some() {
+                                ", go to definition"
+                            } else {
+                                ""
+                            },
+                            match m.panes.as_ref().map_or(0, |p| p.programs.len()) {
+                                0 => String::new(),
+                                n => format!(", {n} program(s) for the pane"),
+                            },
+                            if m.license.is_empty() {
+                                String::new()
+                            } else {
+                                format!(" · {}", m.license)
+                            },
+                        )),
                     );
                 if let Some(old) = &review.replaces {
                     card = card.child(
@@ -758,7 +802,20 @@ impl Workbench {
                             .child(format!("Replaces the installed version {old}.")),
                     );
                 }
+                for id in &m.requires {
+                    let there = self.extensions.iter().any(|i| i.manifest.id == *id);
+                    let (text, color) = if there {
+                        (format!("Needs {id}."), theme.muted_foreground)
+                    } else {
+                        let why = format!(
+                            "Needs {id}, which is not installed. It does nothing until it is."
+                        );
+                        (why, theme.warning)
+                    };
+                    card = card.child(div().text_xs().text_color(color).child(text));
+                }
                 let perms = m.permissions();
+                let native = perms.contains(&Permission::PanePrograms);
                 if perms.is_empty() {
                     card = card.child(
                         div()
@@ -784,9 +841,10 @@ impl Workbench {
                                         .border_1()
                                         .border_color(risk_color(r, &theme))
                                         .text_color(risk_color(r, &theme))
+                                        .flex_none()
                                         .child(risk_label(r)),
                                 )
-                                .child(div().text_sm().child(perm.describe()))
+                                .child(div().min_w_0().text_sm().child(perm.describe()))
                                 .children(is_new.then(|| {
                                     div().text_xs().text_color(theme.warning).child("new")
                                 })),
@@ -794,14 +852,25 @@ impl Workbench {
                     }
                     card = card
                         .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(
-                            "It will be able to (and nothing else):",
+                            if native {
+                                "It will be able to:"
+                            } else {
+                                "It will be able to (and nothing else):"
+                            },
                         ))
                         .child(list)
-                        .child(
+                        .children(native.then(|| {
+                            widgets::banner(
+                                format!("It runs programs on your computer. For each: {} Install it only if you trust who made it.", super::panes::rights()),
+                                theme.warning,
+                            )
+                        }))
+                        .children(m.wasm.is_some().then(|| {
                             div().text_xs().text_color(theme.muted_foreground).child(
-                                "Its code runs in a sandbox: no network, no programs, and files only inside your open folder if allowed above.",
-                            ),
-                        );
+                                "Its module runs in a sandbox: no network, no programs, and files only inside your open folder if allowed above.",
+                            )
+                        }))
+                        .children(p.instructions.as_ref().map(|text| told_text(text, &theme)));
                 }
                 card = card.children(self.review_shortcuts(m, &theme));
                 if !m.contributes.settings.is_empty() {
@@ -871,20 +940,85 @@ impl Workbench {
         .into_any_element()
     }
 
+    /// The extension that comes with the app, unless this version of it is installed.
+    fn built_in_card(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let theme = cx.theme().clone();
+        let (id, version) = from_ext::built_in();
+        let installed = self.extensions.iter().find(|i| i.manifest.id == id);
+        if self.ext_review.is_some()
+            || installed.is_some_and(|i| !crate::update::is_newer(&i.manifest.version, &version))
+        {
+            return None;
+        }
+        let label = if installed.is_some() {
+            "Update"
+        } else {
+            "Install"
+        };
+        let card = widgets::card(&theme)
+            .gap_2()
+            .child(
+                div()
+                    .flex()
+                    .items_baseline()
+                    .gap_2()
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child("Panes"))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(format!("v{version} · {id} · comes with Sennit")),
+                    ),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(theme.muted_foreground)
+                    .child("Claude shows its work in a pane beside the chat, and other extensions build on it. Needs Python; charts need matplotlib."),
+            )
+            .child(
+                div().flex().child(
+                    Button::new("ext-built-in")
+                        .xsmall()
+                        .primary()
+                        .label(label)
+                        .on_click(cx.listener(|this, _, _, cx| this.review_built_in(cx))),
+                ),
+            );
+        Some(card.into_any_element())
+    }
+
+    /// Shows the review of the extension that comes with the app, as for any other.
+    pub(crate) fn review_built_in(&mut self, cx: &mut Context<Self>) {
+        let nonce = std::time::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_nanos());
+        let folder = self.root.join("tmp-ext").join(format!("built-in-{nonce}"));
+        match from_ext::write_built_in(&folder) {
+            Ok(()) => {
+                self.ext_notice.clear();
+                self.set_review(extensions::inspect_dir(&folder), None, Some(folder));
+            }
+            Err(e) => self.ext_notice = format!("Could not write its files: {e}"),
+        }
+        cx.notify();
+    }
+
     fn extension_card(&self, i: usize, inst: &Installed, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let m = &inst.manifest;
         let id = m.id.clone();
         let modified = matches!(inst.integrity, Integrity::Modified(_));
         let switched_off = self.ext.runtime.is_disabled(&m.id);
+        let missing = extensions::missing(&self.extensions, inst);
         let (status, color) = if modified {
-            ("Modified, not running", theme.danger)
+            ("Modified, not running".to_string(), theme.danger)
         } else if switched_off {
-            ("Switched off after failures", theme.danger)
-        } else if inst.enabled {
-            ("Enabled", theme.success)
+            ("Switched off after failures".into(), theme.danger)
+        } else if !inst.enabled {
+            ("Disabled".into(), theme.muted_foreground)
+        } else if !missing.is_empty() {
+            (format!("Needs {}", missing.join(", ")), theme.warning)
         } else {
-            ("Disabled", theme.muted_foreground)
+            ("Enabled".into(), theme.success)
         };
         let (a, b, c2) = (id.clone(), id.clone(), id.clone());
         let mut perms = div().flex().flex_wrap().gap_1();
@@ -1090,9 +1224,14 @@ impl Workbench {
         if self.market.show != Show::Extensions {
             servers = self.market_servers(cx);
         }
-        let mut nothing = servers.is_none();
+        let mut nothing = servers.is_none() && self.ext_review.is_none();
         page = page.children(servers);
         if self.market.show != Show::Servers {
+            if matches(&query, &["Panes", "sennit.panes"]) {
+                let built_in = self.built_in_card(cx);
+                nothing &= built_in.is_none();
+                page = page.children(built_in);
+            }
             let installed: Vec<Installed> = self.extensions.clone();
             let cards: Vec<AnyElement> = installed
                 .iter()

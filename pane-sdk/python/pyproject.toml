@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "sennit-pane"
+version = "0.1.0"
+description = "Write programs that fill a pane in the Sennit editor"
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "MIT OR Apache-2.0" }
+
+[project.urls]
+Homepage = "https://github.com/NotExenis/Sennit"
+
+[tool.setuptools]
+packages = ["sennit_pane"]

@@ -8,6 +8,11 @@ fn main() {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
+    // Windows gives the main thread 1 MB of stack, the other systems 8. Deeply nested layouts, as
+    // a program in a pane may send them, need more than 1.
+    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        println!("cargo:rustc-link-arg-bins=/STACK:8388608");
+    }
     let dir = std::path::PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap_or_default())
         .join("windows");
     let out = std::path::PathBuf::from(std::env::var("OUT_DIR").unwrap_or_default());

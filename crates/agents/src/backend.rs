@@ -1,4 +1,6 @@
 use crate::event::{AgentEvent, RunRequest};
+use crate::mcp::McpServer;
+use crate::open_pane::{self, PaneCall};
 use crate::permissions::{Answer, Question};
 use tokio::sync::mpsc;
 
@@ -53,6 +55,19 @@ impl RunInput {
     /// Answers a question the run asked (`AgentEvent::Asks`). False once the run is over.
     pub fn answer(&self, question: &Question, answer: &Answer) -> bool {
         let line = crate::permissions::answer_line(question, answer);
+        self.0.send(Input::Answer(line)).is_ok()
+    }
+
+    /// Gives the agent more MCP servers while it waits with `call`. `AgentEvent::ServersGiven`
+    /// tells when it has their tools.
+    pub fn give_servers(&self, call: &PaneCall, servers: &[McpServer]) -> bool {
+        let line = open_pane::give_line(call, servers);
+        self.0.send(Input::Answer(line)).is_ok()
+    }
+
+    /// Tells the agent what came of its call to open a program.
+    pub fn answer_pane(&self, call: &PaneCall, result: Result<&str, &str>) -> bool {
+        let line = open_pane::answer_line(call, result);
         self.0.send(Input::Answer(line)).is_ok()
     }
 }

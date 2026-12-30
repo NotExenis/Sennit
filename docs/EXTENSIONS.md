@@ -3,7 +3,7 @@
 An extension adds to the editor without changing the app: a color **theme**, **snippets**,
 **code completion**, **hover** text, **go to definition**, and **commands** (in the command
 picker and the explorer's right-click menu, with their own **settings** and **keyboard
-shortcuts**). It is a folder. Anyone can write one, and the app checks it before installing it.
+shortcuts**). It can also bring **programs for the pane** and tell Claude how to use them. It is a folder. Anyone can write one, and the app checks it before installing it.
 
 ## Quick start
 
@@ -77,8 +77,9 @@ permissions = ["ui.notify", "completions", "commands", "hover", "definitions"]
 |-------|------|
 | 1     | Themes, snippets, completions, commands |
 | 2     | `contributes.settings`, `contributes.keybindings`, the host function `setting`, `contributes.hover`, `contributes.definitions`, tab stops in completions |
+| 3     | [`[panes]`](#programs-for-the-pane) and `requires` |
 
-Version 1 extensions install and run as before; there is no need to change them. Use `api = 2`
+Older extensions install and run as before; there is no need to change them. Use a newer version
 only if you need what it adds: versions of Sennit from before it refuse such an extension.
 
 ## Settings
@@ -149,7 +150,10 @@ review screen shows each one in plain words with its risk level.
 A request for completions, hover or a definition includes the file's path and the line in
 question; the rest of the file needs `editor.read`. Reading its own settings needs no permission, only their declaration in the manifest.
 
-There is **no** permission for the network, running programs, or files outside the open
+Two more follow from `[panes]`, and a module cannot ask for them: `panes.programs` (high, runs programs on the
+computer) and `panes.instructions` (medium, tells Claude how to work).
+
+There is **no** permission that gives a module the network, programs, or files outside the open
 folder: the sandbox does not offer them. Local folders only (not remote ones) for the
 `workspace.*` permissions. `workspace.write` never writes into places other tools run code
 from: any path with a `.git`, `.hg`, `.svn`, `.husky`, `.githooks`, `.claude`, `.cursor`,
@@ -255,6 +259,44 @@ Exports: `memory`; `ide_alloc(size)->ptr` (the host copies inputs there); `ide_c
 `{path?, line, column?}`, or 0); `ide_command(id_ptr,id_len,arg_ptr,arg_len)->i32`
 (0 = success). Each call runs in a **fresh instance**: keep no state between calls.
 
+## Programs for the pane
+
+An extension can bring finished [pane programs](PANES.md) and tell Claude what they are for. This is the only
+code of an extension that runs as a program on the computer, and the review says so. It has **no internet**, and on Windows only
+[a few folders](PANES.md#what-a-program-cannot-do).
+
+```toml
+id = "yourname.lab"
+name = "Lab"
+version = "0.1.0"
+author = "You"
+api = 3
+requires = ["sennit.panes"]    # does nothing without these extensions
+
+[panes]
+instructions = "agent.md"      # Claude is told this in every chat that has the pane. At most 8 KB
+programs = ["lab"]             # folders with a pane.toml
+folders = ["shared"]           # more folders the programs need
+```
+
+The folders are installed with everything in them, except hidden files and `__pycache__`. They may hold `py`,
+`js` and `csv` beside the usual types, but no executables or libraries. What else a program needs, such as
+Python packages, the user has to install: say so in the description.
+
+- **Panes** (`sennit.panes`) comes with the app and lets Claude open and write programs. Without it, or while it is
+  off, Claude is told nothing about the pane, and an extension that requires it is off too. Programs find its Python
+  helper with `import sennit_pane`.
+- **Starting:** the programs are in the list under Settings > Panes. The user sees the exact command and is asked before
+  the first start, also when Claude wants to open one, and again when the command changes.
+- **Files:** those of the extension never change: they are checked before every start, and a program whose files
+  changed does not start. Write to `data_dir`. If Claude is to add things to your program, give it a tool for that.
+- **Instructions:** keep them short, as they cost tokens in every message. Say when to use the program and what to
+  watch out for; what each tool does belongs in the tool.
+
+`[panes.kit]` is what makes an extension do what Panes does: `guide` and `drawing` (texts Claude reads before it writes a
+program) and `helper` (the folder of a Python package that is copied beside each program). Only one is used at a
+time. To change how Claude uses the pane, copy `pane-sdk`, give it another id and switch Panes off.
+
 ## Safety: what is checked
 
 At install (nothing is installed if any of this fails):
@@ -262,9 +304,9 @@ At install (nothing is installed if any of this fails):
 - At most 30 settings and 50 shortcuts, of known types, with titles without control or invisible
   characters and defaults that fit; shortcuts only for your own commands.
 - Only the manifest, listed files and README/LICENSE are used; they must be regular files (no
-  symlinks), of an allowed type (`toml json md txt wasm`), within size limits (4 MB module,
+  symlinks), of an allowed type (`toml json md txt wasm`, and `py js csv` in the folders of `[panes]`), within size limits (4 MB module,
   1 MB other files, 16 MB total).
-- Themes and snippets parse and look sane.
+- Themes and snippets parse and look sane. Texts for Claude have no invisible characters.
 - The module is valid WebAssembly, imports **only** the functions above (no WASI), every
   import is covered by a permission in the manifest (`setting`: by declared settings and `api = 2`),
   it exports `memory` and the handlers it

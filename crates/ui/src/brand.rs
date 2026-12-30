@@ -20,6 +20,12 @@ const OLD_DATA_DIR_NAME: &str = "claude-ide";
 
 /// The app's data folder (database, account folders, skills, extensions).
 pub fn data_dir() -> Option<PathBuf> {
+    // Developer aid: `SENNIT_DATA_DIR=/folder` keeps a test copy away from the real data, also on
+    // Windows and macOS, where the system names the folder.
+    #[cfg(debug_assertions)] // developer aid: compiled out of release builds
+    if let Some(dir) = std::env::var_os("SENNIT_DATA_DIR").filter(|d| !d.is_empty()) {
+        return Some(PathBuf::from(dir));
+    }
     let dir =
         |name| directories::ProjectDirs::from("", "", name).map(|d| d.data_dir().to_path_buf());
     Some(pick_data_dir(dir(DATA_DIR_NAME)?, dir(OLD_DATA_DIR_NAME)?))

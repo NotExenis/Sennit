@@ -243,6 +243,7 @@ impl Workbench {
     /// The user, or the chat `by`, just wrote this file: it is not the other running agents'.
     pub(super) fn wrote_file(&mut self, path: &Path, by: Option<i64>, cx: &mut Context<Self>) {
         self.proof_file_written(path, by, cx);
+        self.pane_file_written(path, by);
         let mut waiting = Vec::new();
         for (id, w) in &mut self.watches {
             if Some(*id) == by || !path.starts_with(&w.folder) {

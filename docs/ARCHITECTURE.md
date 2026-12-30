@@ -30,9 +30,10 @@
 | `desktop` | screen control: an MCP server over stdio with screenshot, mouse and keyboard tools | ashpd, enigo, xcap |
 | `voice` | microphone, speech recognition (whisper.cpp), model download | whisper-rs, cc (build), cpal |
 | `lsp` | language server client: catalog and installer of servers, finds installed ones, JSON-RPC over stdio, document sync, typed requests | tokio, lsp-types, sha2, flate2, zip |
+| `panes` | the user's pane programs: messages and their limits, `pane.toml`, the saved list, starting and ending them | `agents`, tokio, toml |
 | `ui` | the gpui application; `workbench/` holds the views and state | all of the above |
 
-`agents`, `store`, `skills`, `terminal`, `remote`, `extensions`, `desktop`, `voice` and `lsp` never depend on gpui.
+`agents`, `store`, `skills`, `terminal`, `remote`, `extensions`, `desktop`, `voice`, `lsp` and `panes` never depend on gpui.
 
 ## Editor features
 
@@ -492,12 +493,13 @@ call that needs permission arrives as a `control_request` (`AgentEvent::Asks`) a
 - The answers become the call's tool line (`You answered: …`). That line is part of the conversation: it is shown with tool
   calls hidden too, and goes into the transcript for another account.
 - The plan tools come with the flag as well and are switched off.
-- `claude::probe` looks for `--permission-prompts` in `claude --help`; older CLIs use the older way, as does the assistant on screen.
+- `claude::probe` looks for `--permission-prompts` in `claude --help`; older CLIs use the older way, as does the assistant on screen. A turn
+  waits for the result (`start_turn`), or it could be refused things instead of asking.
 
 ### Permissions and refused calls
 
 Where Claude cannot ask during the reply (see above), what is not allowed is refused,
-the agent is told to look for another way, and the `result` lists the refusals. The app then shows them in a bar
+the agent is told to stop there and say what it needs, and the `result` lists the refusals. The app then shows them in a bar
 above the composer; allowing one resumes the session in a new run with the extra rules (`Grants`).
 
 - "Run commands without asking" (on by default) allows `free_tools`: commands, the web, and the file tools, because the
@@ -569,7 +571,7 @@ original text for them, so they cannot be undone there). Subagents in the backgr
 reply: `process::Steering` then reports `TurnDone` instead of `Done` and keeps the CLI running,
 which replies again as they report back. The run ends once none is left. Meanwhile messages go
 straight to the main agent. Stopping the chat stops its subagents. `--forward-subagent-text` is
-only passed when `claude --help` lists it (`claude::probe`, at startup). A subagent is known by its
+only passed when `claude --help` lists it (`claude::probe`). A subagent is known by its
 task id, not by the call that started it: `SendMessage` gives a finished one more work under a new
 call id, while its messages keep the first one (also in a resumed session). One that is stopped still
 sends a message or two after its end; those are skipped. Either one taken for a new subagent would
@@ -764,6 +766,79 @@ user set for an extension, then the manifests' suggestions in order of installat
 and to a longer or shorter shortcut that starts the same way. What loses is not bound and shown
 as a conflict. All of them run the action `RunExtCommand` and are off in the terminal. See
 [EXTENSIONS.md](EXTENSIONS.md) and [SECURITY.md](../SECURITY.md).
+
+## Panes
+
+A program of the user's fills a column beside the whole main view (`beside_pane` in `workbench/panes/area.rs`), so it works in the
+editor and the Agent view and leaves tabs and docking alone. The messages are JSON lines on stdin and stdout, some followed by raw
+bytes; [PANES.md](PANES.md) describes them for authors. The `panes` crate runs the program and checks what it sends, `workbench/panes/` draws it.
+
+- **Reading** (`io.rs`, `limits.rs`): sizes are checked before the bytes are read, pictures by their header before they are decoded. A
+  message with wrong fields is answered with `error`; only when the start of the next one is unknown is the program stopped. Events
+  go to the UI one at a time and pictures are converted on worker threads, so a program that is too fast has to wait.
+- **Writing** (`process/queue.rs`): limited by bytes. From 64 KB on, mouse moves, scrolling and sizes are merged, never past another message.
+- **The guard** (`guard.rs`): the app starts itself as `--pane-guard <its process id> <command>`, and that starts the program, which has the guard's
+  stdin, stdout and stderr. On Windows the guard puts itself in a job object before it starts the program, so everything ends with the guard, and
+  it waits for the app's process. Elsewhere it leads a process group and checks twice a second whether the app is still its parent; stop the **group**, never
+  the guard alone. How the program ended comes back as a marked line on stderr. It is started from `current_exe()`, not from the AppImage file.
+- **No internet** (`lock.rs`): the guard starts the program locked in. On Windows in the AppContainer `Sennit.Pane`, with one capability per
+  folder it may use, derived from the path, and an entry for it in the folder's access list, so nothing has to be taken back when it ends. That list is
+  only written the first time; for a large project this takes a moment. On Linux a seccomp filter, on macOS `sandbox-exec`. `folders.rs` in ui decides which folders.
+  Windows 10 does not let such a program open `NUL`, which Git and Cargo need; the Python helper puts an empty file in its place.
+- **Stopping:** `bye`, then 2 s. On quit all programs together get 150 ms (`end_all`), as gpui allows quit handlers only 200 ms; the guards end the rest.
+- **What may start** (`card.rs`, `command.rs`): the list is the setting `pane_programs`, with the command the user agreed to (`Saved::approved`). The command is worked out
+  again before every start and compared; another one brings the question back. Exactly the command that was shown is saved and started.
+  `pane_open:<project>` remembers the last program of a project. Nothing is read from the project itself.
+  Another window is another process, so the list is read from the database before every change and start, and one entry is changed in one transaction
+  (`Db::update_setting`, `saved::change`). A command may not name a file that would be looked up in the open project. `Shown` decides what happens to the
+  program on a project switch and on Restart.
+- **Canvas** (`canvas.rs`): every `frame` gets one `drawn`, also when it was skipped or unusable. It is sent after the window was presented, and says
+  `shown: false` for a frame of another size, although that is drawn. Its key context `PaneCanvas` gives up the same shortcuts as the terminal.
+- **Changed code:** a program that says `outdated` is started again with the same command when no reply runs in the project (`reload_when_free`), or when
+  Claude opens it. This does not depend on what Claude was told: a chat that is resumed keeps the instructions and tools it began with.
+- **After input:** `offer`, `open_file`, `pick_folder` and `copy` work for 1 s after the user did something in the pane (`Panes::send` notes it).
+
+**Tools for Claude** (`servers.rs`). The app is an MCP server on `127.0.0.1` for them (`panes/src/tools.rs`), with a random token per program and window, kept in memory while the
+app runs and replaced when the command changes. It passes `tools/list` and `tools/call` to the program as messages, which has no network. `Case::gets_tools` decides who gets it: a Claude chat of the open local project, working in its folder, no attempt and
+not the assistant, while the program that was started for this project is ready. Such a run gets a config file of its own with the user's MCP servers and
+`pane-<name>`, written just before the CLI starts to `<data>/mcp/runs/<random>/<random>.json` (mode 0600 on Linux and macOS) and passed with `--mcp-config`. So the token is never on a
+command line. The file is removed when the run ends and the folder when the app quits; a lock file in it tells the next start which folders were left by a crash.
+Names that start with `pane-` are reserved. If a server with the pane's name exists anyway, also in a `.mcp.json` of the project or the folders above it or in the chat's own `--mcp-config`, the run goes without the tools and the chat
+says so.
+
+Permissions go by name, and any project can bring a server with the name of a pane. So every run starts without rules for `mcp__pane-*`
+(`take_pane_rules`), and only one that really got the pane's server gets the rules for it back. Saved ones count only if the database still has them and
+the program runs with the command in the list. The yes to a command saves the rule for all tools of that program (`allow_pane_tools`), and so does "Always allow" later; the question says so. "Always allow" is saved only when the question came from a run that had the pane's server; otherwise it holds
+for that run alone. The rules are taken back in the database when the command changes or the program is removed (`forget_pane_permission`). Every window has
+its own copy of the list of rules, so it is saved as changes to what is stored (`Settings::change_tools`), not as a whole.
+`Panes::given` remembers the server each chat's last run got. The mark in the header (`tools_mark`) comes from it: a run kept alive for background work does not
+get tools later, and is ended with a click there, so that the next message starts one that has them.
+
+**Claude opens a program** (`by_claude.rs`, `agents/open_pane.rs`). A run in a chat for which programs work, and that can ask, gets a tool `open` of the server
+`sennit-panes` and is told which programs are in the list. The server is the app itself: the CLI sends the MCP messages over its stdout (`"type": "sdk"` in the config, as
+the Agent SDK does it), and the `agents` crate answers all but the call. Before the call the CLI asks for permission. The app then works out the command. If the user agreed to
+exactly that one before, nothing else runs in the pane and Claude suggests no new folder, it says yes itself; otherwise the question is shown in the chat (`Wish`). Suggested folders
+(`folders::suggested`) are shown as the real path, saved with the yes, and the program is started again to have them. The call starts the program and is
+answered once it is ready and the CLI has its server, with a header that is new every time: the CLI keeps its connection to a server that looks the same, and
+would not see the changed tools of a program that was started again (`mcp_set_servers`, which takes the whole list of such servers and so has to name `sennit-panes` again).
+
+**What extensions bring** (`from_ext.rs`, `[panes]` in the manifest, API 3). `Found` holds the kit (texts for Claude and the folder of the Python
+helper), finished programs, and what other extensions tell Claude. Without a kit, `Case::fits` is false for every chat: no tools, no server, no text. The
+kit is the extension Panes in `pane-sdk`, whose files are compiled in and installed through the usual review (`review_built_in`). Programs of extensions
+are put into the list each time it is read (`saved::add_found`), as `Source::Extension`, and stored with the first change. Those of an extension that is off stay stored
+but are left out (`saved::usable`), so that the yes counts again later; removing the extension removes them. Before a start `extensions::runnable_now` checks the
+files against their hash, and Python is told to leave no files there.
+
+**Claude writes a program** (`made.rs`). The same server has `guide`, answered in the `agents` crate with the text of the kit (`PaneOffer`), and `create`. The question before
+`create` is always shown. The name, the folder `<data>/pane-programs/<name>` and the command are worked out for it, but written only after the yes (`made::write`, never
+into a folder that exists). The call that follows is matched to the answer by its whole input (`Openings::made`), so other code than the one shown finds nothing. Rules for
+`Read` and `Edit` in that folder come with the yes and with later runs in the same project (`Saved::project`). When to use the pane is said in the system prompt
+(`open_pane::guidance`, with the text of the kit) and again in the description of `create`: a resumed chat keeps its old system prompt, but gets new tools.
+
+A call that came without the question, because a project's settings allow it, opens nothing (`Openings::agreed`). A program is not offered when Claude knows
+another server of its name.
+
+Debug builds start a program in the pane with `SENNIT_PANE="python demo.py"`, without asking.
 
 ## Platform notes
 

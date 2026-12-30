@@ -341,16 +341,22 @@ impl AgentBackend for ClaudeBackend {
             cmd.args(["--resume", id]);
         }
         cmd.args(model_args(&req));
+        let asks = asks(&req, &extra);
+        let panes = req.panes.as_ref().filter(|_| asks);
+        let mut instructions = req.instructions.clone();
+        if let Some(offer) = panes {
+            instructions = format!("{}\n\n{instructions}", crate::open_pane::guidance(offer));
+        }
         // `=` form: text that starts with a dash is still taken as the value.
         cmd.arg(format!(
             "--append-system-prompt={}",
-            system_prompt(asks(&req, &extra), &req.instructions, &appended, req.mode)
+            system_prompt(asks, &instructions, &appended, req.mode)
         ));
         // Each is `--flag` or `--flag=value`, so none can swallow what follows.
         cmd.args(&extra);
         // Removals are always asked about, even when every other command is allowed.
         let mut denied = crate::permissions::removal_rules_except(&req.approved_removals);
-        if asks(&req, &extra) {
+        if asks {
             let rules = serde_json::json!({ "permissions": { "ask": denied } });
             cmd.arg("--permission-prompt-tool=stdio");
             cmd.arg(format!("--settings={rules}"));
@@ -371,17 +377,25 @@ impl AgentBackend for ClaudeBackend {
             arg.push(path);
             cmd.arg(arg);
         }
+        if panes.is_some() {
+            cmd.arg(format!("--mcp-config={}", crate::open_pane::config()));
+        }
         if !req.mcp_own.is_empty() {
             let own = crate::mcp::claude_config(&req.mcp_own);
             cmd.arg(format!("--mcp-config={own}"));
         }
-        let allowed: Vec<&String> = req
+        let mut allowed: Vec<&str> = req
             .allowed_tools
             .iter()
             .filter(|t| {
                 !req.approved_removals.is_empty() || !crate::permissions::is_removal_rule(t)
             })
+            .map(String::as_str)
             .collect();
+        if panes.is_some() {
+            // Only a text.
+            allowed.push(crate::open_pane::GUIDE_TOOL);
+        }
         if !allowed.is_empty() {
             // Variadic flag: keep it last so nothing else is read as a tool.
             cmd.arg("--allowedTools").args(allowed);
@@ -400,13 +414,14 @@ impl AgentBackend for ClaudeBackend {
         if req.todos {
             cmd.env("CLAUDE_CODE_ENABLE_TODO_TOOLS", "1");
         }
+        let offer = panes.cloned().unwrap_or_default();
         let (prompt, images) = (req.prompt, req.images);
         spawn_cli_steerable(
             cmd,
             "claude",
             move || crate::images::claude_message(&prompt, &images),
             steer_message,
-            subagents::Tracker::default().into_parser(),
+            subagents::Tracker::new(offer).into_parser(),
         )
     }
 }
@@ -426,19 +441,29 @@ fn asks(req: &RunRequest, extra: &[impl AsRef<str>]) -> bool {
     req.ask && !own_settings && CAN_ASK.load(Ordering::Relaxed)
 }
 
-/// Finds out what the installed CLI can do (`claude --help`). Call it once at startup.
+/// Finds out what the installed CLI can do (`claude --help`), once: later calls return at once,
+/// but try again if it did not work. Await it before a turn, or the turn cannot ask.
 pub async fn probe() {
+    static DONE: tokio::sync::OnceCell<()> = tokio::sync::OnceCell::const_new();
+    let _ = DONE.get_or_try_init(look_at_cli).await;
+}
+
+async fn look_at_cli() -> Result<(), ()> {
     let mut cmd = Command::new(crate::exe::program("claude"));
     cmd.arg("--help")
         .stdin(std::process::Stdio::null())
         .kill_on_drop(true);
     let limit = std::time::Duration::from_secs(20);
-    if let Ok(Ok(out)) = tokio::time::timeout(limit, crate::exe::quiet(&mut cmd).output()).await {
-        let help = String::from_utf8_lossy(&out.stdout);
-        let has = |flag: &str| help.contains(flag);
-        FORWARDS_SUBAGENT_TEXT.store(has("--forward-subagent-text"), Ordering::Relaxed);
-        // `--permission-prompt-tool` itself is not listed, but came before this one.
-        CAN_ASK.store(has("--permission-prompts"), Ordering::Relaxed);
+    match tokio::time::timeout(limit, crate::exe::quiet(&mut cmd).output()).await {
+        Ok(Ok(out)) if out.status.success() => {
+            let help = String::from_utf8_lossy(&out.stdout);
+            let has = |flag: &str| help.contains(flag);
+            FORWARDS_SUBAGENT_TEXT.store(has("--forward-subagent-text"), Ordering::Relaxed);
+            // `--permission-prompt-tool` itself is not listed, but came before this one.
+            CAN_ASK.store(has("--permission-prompts"), Ordering::Relaxed);
+            Ok(())
+        }
+        _ => Err(()),
     }
 }
 
@@ -589,6 +614,7 @@ pub fn parse_line(line: &str) -> Vec<AgentEvent> {
             .map(AgentEvent::Asks)
             .into_iter()
             .collect(),
+        Some("control_response") => crate::open_pane::parse_response(&v).into_iter().collect(),
         Some("control_cancel_request") => str_of(&v["request_id"])
             .map(AgentEvent::AskEnded)
             .into_iter()
@@ -666,6 +692,19 @@ fn tool_summary(name: &str, input: &Value) -> String {
             let question = input["questions"][0]["question"].as_str();
             return question.map_or_else(|| "Question".into(), |q| format!("Question: {q}"));
         }
+        crate::open_pane::TOOL => {
+            let what = if input["restart"] == true {
+                "Reload"
+            } else {
+                "Open"
+            };
+            return format!("{what} {}", input["name"].as_str().unwrap_or("a pane"));
+        }
+        crate::open_pane::CREATE_TOOL => {
+            let title = input["title"].as_str().unwrap_or("a program");
+            return format!("Write {title} for the pane");
+        }
+        crate::open_pane::GUIDE_TOOL => return "Read how to use the pane".into(),
         _ => None,
     };
     if let Some(action) = name.strip_prefix("mcp__sennit-computer__") {
@@ -798,6 +837,7 @@ mod tests {
             instructions: String::new(),
             mcp_config: None,
             mcp_own: Vec::new(),
+            panes: None,
             extra_args: Vec::new(),
             images: Vec::new(),
         };

@@ -1,8 +1,9 @@
 //! Extensions: packages anyone can write, checked before they are installed, and sandboxed
-//! WebAssembly code that can only do what the user approved. No UI code here.
+//! WebAssembly code that can only do what the user approved. An extension can also bring programs
+//! for the pane, which run outside the sandbox: here they are only checked and copied. No UI code here.
 //!
 //! An extension is a folder with `extension.toml`, optional theme and snippet JSON files and
-//! an optional `.wasm` module. See `docs/EXTENSIONS.md` for the author's guide.
+//! an optional `.wasm` module, or a `[panes]` section. See `docs/EXTENSIONS.md` for the author's guide.
 mod code_info;
 mod install;
 mod keys;
@@ -15,10 +16,12 @@ mod theme;
 mod wasm;
 
 pub use code_info::{Definition, HoverText, PositionRequest};
-pub use install::{install, list, set_enabled, uninstall, Installed, Integrity};
+pub use install::{
+    install, list, missing, runnable_now, set_enabled, uninstall, Installed, Integrity,
+};
 pub use manifest::{
     valid_id, CommandContribution, Contributes, KeybindingContribution, LanguagesContribution,
-    Manifest, Permission, Risk, MIN_API, SUPPORTED_API,
+    Manifest, PaneKit, PanesSection, Permission, Risk, MIN_API, SUPPORTED_API,
 };
 pub use package::{hash_dir, inspect_dir, FileEntry, Package, Report};
 pub use runtime::{

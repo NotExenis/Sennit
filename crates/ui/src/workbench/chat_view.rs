@@ -585,6 +585,9 @@ impl Workbench {
             return Some(bar);
         }
         let q = run.questions.first()?;
+        if let Some(bar) = self.pane_question_bar(q, &run.panes, cx) {
+            return Some(bar);
+        }
         let theme = cx.theme().clone();
         let removal = q.call.is_removal();
         let first = self.settings.first_command_pending(run.account.id);
@@ -629,7 +632,7 @@ impl Workbench {
             .when(lasting && !q.call.lasting_rules().is_empty(), |d| {
                 d.child(answer(
                     "ask-always",
-                    "Always allow this",
+                    super::chat::always_label(std::slice::from_ref(&q.call)),
                     Approval::Always,
                     cx,
                 ))
@@ -733,7 +736,7 @@ impl Workbench {
                     .label(if done {
                         "Allow from now on"
                     } else {
-                        "Always allow this"
+                        super::chat::always_label(&p.denials)
                     })
                     .on_click(
                         cx.listener(|this, _, w, cx| this.answer_approval(Approval::Always, w, cx)),

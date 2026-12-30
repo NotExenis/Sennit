@@ -370,6 +370,11 @@ impl Workbench {
                 ToggleZen,
             ),
             item(
+                "Show or hide the program pane",
+                &["panes", "window", "tool"],
+                TogglePane,
+            ),
+            item(
                 "Show or hide the left bar",
                 &["activity bar", "icons", "buttons", "rail", "toggle"],
                 ToggleRail,

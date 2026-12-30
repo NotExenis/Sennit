@@ -1,4 +1,5 @@
 //! MCP servers: the list in Settings > Chat and agent, and the config file Claude runs with.
+use super::panes::servers::{is_reserved, unreserved};
 use super::Workbench;
 use crate::shape::Corners as _;
 use crate::widgets;
@@ -130,9 +131,11 @@ impl McpState {
             trusted: old.is_some_and(|s| s.trusted),
         };
         mcp::validate(&server)?;
-        if self.editing.as_deref() != Some(server.name.as_str())
-            && self.servers.iter().any(|s| s.name == server.name)
-        {
+        let renamed = self.editing.as_deref() != Some(server.name.as_str());
+        if renamed && is_reserved(&server.name) {
+            return Err("Names that start with pane- are for the programs in the pane.".into());
+        }
+        if renamed && self.servers.iter().any(|s| s.name == server.name) {
             return Err(format!("There is already a server named {}.", server.name));
         }
         Ok(server)
@@ -256,7 +259,7 @@ impl Workbench {
         if mcp::discover::already_added(&server, &self.mcp.servers) {
             return;
         }
-        server.name = mcp::discover::free_name(&server.name, &self.mcp.servers);
+        server.name = mcp::discover::free_name(unreserved(&server.name), &self.mcp.servers);
         server.enabled = true;
         server.trusted = false;
         self.mcp.notice = format!("Added {} from {}.", server.name, f.source);

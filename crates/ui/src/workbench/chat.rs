@@ -2,6 +2,7 @@
 use super::choices::ChoiceForm;
 use super::context::Spent;
 use super::notify::News;
+use super::panes::servers::is_pane_rule;
 use super::tool_card::answer_at;
 use super::{ActiveRun, ChangeRow, Queued, Status, ToolCard, Workbench};
 use crate::bridge;
@@ -359,7 +360,7 @@ impl Workbench {
         self.queued.insert(0, q);
     }
 
-    fn run_setup(&self, chat_id: i64, account: &Account) -> super::RunSetup {
+    pub(super) fn run_setup(&self, chat_id: i64, account: &Account) -> super::RunSetup {
         super::RunSetup {
             account: account.id,
             choice: self.choice_for(Some(chat_id), account.provider),
@@ -781,6 +782,7 @@ impl Workbench {
                 .then(|| self.mcp.claude_config())
                 .flatten(),
             mcp_own: computer.into_iter().collect(),
+            panes: None,
             model: choice.model,
             effort: choice.effort,
             extra_args: self.chat_args(chat_id, provider),
@@ -803,6 +805,16 @@ impl Workbench {
         let task = cx.spawn_in(window, async move |this, cx| {
             if let Some(look) = look {
                 Self::take_baseline(&this, chat_id, look, cx).await;
+            }
+            let mut req = req;
+            if provider == Provider::Claude {
+                // Without it Claude would be refused things instead of waiting for the user.
+                let _ = bridge::run(agents::claude::probe()).await;
+            }
+            // Removed when the run is over.
+            let _pane_tools = Self::add_pane_tools(&this, chat_id, provider, &mut req, cx).await;
+            if req.ask {
+                Self::offer_panes(&this, chat_id, provider, &mut req, cx).await;
             }
             // Not on this thread: starting a program can take a while on some systems, and the
             // message just sent would not be drawn until it is done.
@@ -871,6 +883,7 @@ impl Workbench {
                 question_since: None,
                 forms: Default::default(),
                 said_no: Vec::new(),
+                panes: Default::default(),
                 input: None,
                 context_tokens: None,
                 window: None,
@@ -894,6 +907,7 @@ impl Workbench {
     /// Saves what the user allowed from now on. Returns the rules for it.
     fn remember_choice(
         &mut self,
+        chat_id: i64,
         choice: Approval,
         calls: &[agents::Denial],
         account_id: i64,
@@ -912,10 +926,10 @@ impl Workbench {
             }
             rules.extend(calls.iter().filter_map(|d| d.everything_rule()));
         }
-        for rule in &rules {
+        for rule in rules.iter().filter(|r| !is_pane_rule(r)) {
             let _ = self.settings.add_tool(rule);
         }
-        self.settings.save_tools(&self.db);
+        self.keep_pane_rules(chat_id, &rules);
         self.apply_settings(window, cx);
         if choice == Approval::Everything {
             rules.extend(agents::free_tools(self.allow_edits));
@@ -948,11 +962,20 @@ impl Workbench {
         if choice == Approval::Deny && !q.call.tool_use_id.is_empty() {
             run.said_no.push(q.call.tool_use_id.clone());
         }
+        if choice != Approval::Deny {
+            if let Some(sent) = self.agree_to_pane(chat_id, &q) {
+                if !sent {
+                    self.chat_notice(chat_id, "The reply was already over.".into());
+                }
+                cx.notify();
+                return;
+            }
+        }
         let answer = if choice == Approval::Deny {
             agents::Answer::Deny
         } else {
             let calls = std::slice::from_ref(&q.call);
-            let rules = self.remember_choice(choice, calls, account.id, window, cx);
+            let rules = self.remember_choice(chat_id, choice, calls, account.id, window, cx);
             agents::Answer::Allow { rules }
         };
         let mut sent = input.as_ref().is_some_and(|i| i.answer(&q, &answer));
@@ -1007,13 +1030,9 @@ impl Workbench {
             cx.notify();
             return;
         }
-        let mut rules = Vec::new();
-        for d in &p.denials {
-            if lasting_rules_for(choice, d).is_empty() {
-                rules.push(d.once_rule());
-            }
-        }
-        self.remember_choice(choice, &p.denials, p.account.id, window, cx);
+        let mut rules = rules_for_turn(choice, &p.denials);
+        rules.retain(|r| !is_pane_rule(r) || self.is_rule_of_given(chat_id, r));
+        self.remember_choice(chat_id, choice, &p.denials, p.account.id, window, cx);
         if p.worked_around && choice != Approval::Once {
             // Already done another way: only remember the answer for next time.
             self.send_next_queued(chat_id, window, cx);
@@ -1171,6 +1190,38 @@ impl Workbench {
         }
     }
 
+    /// Puts a question of the agent to the user. Returns what to tell them if they are away.
+    pub(super) fn ask_user(
+        &mut self,
+        chat_id: i64,
+        q: agents::Question,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<News> {
+        let run = self.runs.get_mut(&chat_id)?;
+        let mut news = None;
+        if run.questions.is_empty() {
+            run.question_since = Some(std::time::Instant::now());
+            news = Some(if q.choices.is_empty() {
+                News::Asks
+            } else {
+                News::Question
+            });
+        }
+        let text = if q.choices.is_empty() {
+            "Claude waits for your OK."
+        } else {
+            let form = ChoiceForm::new(q.choices.len(), window, cx);
+            run.forms.insert(q.id.clone(), form);
+            "Claude has a question for you."
+        };
+        run.questions.push(q);
+        if self.current != Some(chat_id) {
+            self.chat_notice(chat_id, text.into());
+        }
+        news
+    }
+
     pub(crate) fn on_agent_event(
         &mut self,
         chat_id: i64,
@@ -1303,30 +1354,19 @@ impl Workbench {
                     self.apply_change(chat_id, change, window, cx);
                 }
             }
-            AgentEvent::Asks(q) => {
-                if run.questions.is_empty() {
-                    run.question_since = Some(std::time::Instant::now());
-                    news = Some(if q.choices.is_empty() {
-                        News::Asks
-                    } else {
-                        News::Question
-                    });
-                }
-                let text = if q.choices.is_empty() {
-                    "Claude waits for your OK."
-                } else {
-                    let form = ChoiceForm::new(q.choices.len(), window, cx);
-                    run.forms.insert(q.id.clone(), form);
-                    "Claude has a question for you."
-                };
-                run.questions.push(q);
-                if !shown {
-                    self.chat_notice(chat_id, text.into());
-                }
+            AgentEvent::Asks(q) if q.pane().is_some() => {
+                self.claude_wants_pane(chat_id, q, window, cx)
             }
+            AgentEvent::Asks(q) => news = self.ask_user(chat_id, q, window, cx),
+            AgentEvent::OpensPane(call) => self.claude_opens_pane(chat_id, call, window, cx),
+            AgentEvent::ServersGiven { id, problem } => {
+                self.claude_got_servers(chat_id, &id, problem)
+            }
+            AgentEvent::Reply(_) => {}
             AgentEvent::AskEnded(id) => {
                 run.questions.retain(|q| q.id != id);
                 run.forms.remove(&id);
+                run.panes.forget(&id);
                 run.question_since = Some(std::time::Instant::now());
             }
             AgentEvent::Denied(list) => {
@@ -1882,6 +1922,11 @@ pub(crate) fn with_attachments(text: &str, files: &[String]) -> String {
 
 const ATTACHED_NOTE: &str = "\n\nAttached files (read them if they matter): ";
 
+/// Text from a program, made unable to attach files by itself.
+pub(crate) fn without_attached_note(text: &str) -> String {
+    text.replace(ATTACHED_NOTE.trim(), "Attached files:")
+}
+
 /// The attached files named in a message's closing note (see `with_attachments`).
 fn attached_files(text: &str) -> Vec<&str> {
     let Some(at) = text.rfind(ATTACHED_NOTE) else {
@@ -1964,8 +2009,37 @@ pub(super) const UNREAD: std::time::Duration = std::time::Duration::from_millis(
 /// The rules that allow a call from now on, if that is what the user chose and it can be.
 fn lasting_rules_for(choice: Approval, d: &agents::Denial) -> Vec<String> {
     match choice {
+        // The whole program: the user agreed to run it, and it can do more than its tools.
+        Approval::Always if is_pane_rule(&d.tool) => d.everything_rule().into_iter().collect(),
         Approval::Always if !d.is_removal() => d.lasting_rules(),
         _ => Vec::new(),
+    }
+}
+
+/// Rules for the turn that follows an answer, for what the saved ones do not cover. Those for a
+/// pane always: a program that is not in the list has no saved ones.
+fn rules_for_turn(choice: Approval, denials: &[agents::Denial]) -> Vec<String> {
+    denials
+        .iter()
+        .flat_map(|d| {
+            let lasting = lasting_rules_for(choice, d);
+            if lasting.is_empty() {
+                vec![d.once_rule()]
+            } else if is_pane_rule(&d.tool) {
+                lasting
+            } else {
+                Vec::new()
+            }
+        })
+        .collect()
+}
+
+/// The label of the button for a lasting yes.
+pub(crate) fn always_label(calls: &[agents::Denial]) -> &'static str {
+    if calls.iter().all(|d| is_pane_rule(&d.tool)) {
+        "Always allow this program"
+    } else {
+        "Always allow this"
     }
 }
 
@@ -2166,6 +2240,24 @@ mod tests {
         assert!(refused_again(&[again], &[a, b]));
         assert!(!refused_again(&[denial("1", "make")], &[]));
         assert!(!refused_again(&[], &[]));
+    }
+
+    #[core::prelude::v1::test]
+    fn every_yes_to_a_tool_of_a_pane_counts_for_the_turn_that_follows() {
+        let tool = |name: &str| agents::Denial {
+            tool: name.into(),
+            detail: String::new(),
+            tool_use_id: String::new(),
+        };
+        let calls = [tool("mcp__pane-map__look"), tool("mcp__github__list")];
+        let both = ["mcp__pane-map__look", "mcp__github__list"];
+        assert_eq!(rules_for_turn(Approval::Once, &calls), both);
+        assert_eq!(rules_for_turn(Approval::Everything, &calls), both);
+        // For good, a pane is allowed as a whole.
+        assert_eq!(rules_for_turn(Approval::Always, &calls), ["mcp__pane-map"]);
+        let lasting = |d| lasting_rules_for(Approval::Always, d);
+        assert_eq!(lasting(&calls[0]), ["mcp__pane-map"]);
+        assert_eq!(lasting(&calls[1]), [both[1]]);
     }
 
     #[core::prelude::v1::test]

@@ -291,6 +291,39 @@ and commands (with their own settings and shortcuts, which never take one you al
 written by anyone as a folder (optionally with sandboxed WebAssembly code), checked before installing and limited to
 the permissions you approve. See [docs/EXTENSIONS.md](EXTENSIONS.md).
 
+### Panes: your own programs in the window
+
+A program of yours can fill a column to the right of the editor or the Agent view: a chart to point at, a
+table, a small tutor, anything it draws. Claude can get its tools too, so you both work on the same thing.
+
+- **Let Claude use it:** install **Panes** on the Extensions page. It comes with the app and needs Python (charts need matplotlib). Claude
+  then opens your programs when they fit and writes small ones for the task at hand. Switch it off and Claude no longer knows about the pane.
+- **Extensions with programs:** other extensions can bring finished programs, and need Panes. They are in the list under Settings > Panes.
+
+- **Add one:** Settings > Panes > "Add from folder" for a program that comes with a `pane.toml`, or "Add by hand"
+  with a title and a command. You see the exact command before it is saved, and are asked again when the command
+  in the `pane.toml` changed. In a command typed by hand, write the full path of a script: the program works in the open project, so
+  `tutor.py` alone would be that project's file, and is refused.
+- **Open and close:** the frame button in the title bar, or "Show or hide the program pane" in the command palette (you can give it a
+  shortcut in Settings). Hiding does not stop the program; the square button does, and the arrow next to it starts it again.
+  In a window narrower than 1000 pixels the pane takes the place of the main view until you go back.
+- **Change program or see its log:** click the title of the pane. It shows one program at a time.
+- **Per project:** a program works for the open project and stops when you open another one. Each project remembers which program
+  you used last. "Start with project" in Settings starts it when you open the project; otherwise it starts when you open the pane.
+  In a project on a server no program starts.
+- **Add to message:** a program can offer a text and a picture for the chat, for example the spot you clicked in a chart. It goes into your
+  message only when you press that button, and you still send it yourself.
+- **Tools for Claude:** chats with Claude in the open project get the tools of the running program, and Claude asks before it uses them. A
+  reply that is already under way does not get them. The small robot at the top of the pane says that Claude has them in this chat, the
+  loose plug that it does not. If Claude only waits for background work, click the plug to end that; your next message has the tools. Attempts, the assistant on screen, Cursor and OpenAI do not have them.
+- **Keyboard:** when a program that draws its own pane has the keyboard, Shift+Escape gives it back.
+
+- **No internet:** a pane program cannot use the network; Claude still can, and hands it what it needs. On Windows it can also only read its own
+  folder, the open project and folders you pick for it (**Choose folder** in the pane, or **Allow** when Claude suggests one in the chat; Settings > Panes shows them). On Linux and macOS it can read and
+  change your files, so add only what you trust.
+
+Not available in the Flatpak version. Used in the real app on Windows only so far. To write one, see [PANES.md](PANES.md).
+
 ## Privacy and safety
 
 - The app makes **no network connections of its own** and has no telemetry. Only the CLIs you
@@ -315,8 +348,9 @@ the permissions you approve. See [docs/EXTENSIONS.md](EXTENSIONS.md).
   own action; Sennit never changes accounts by itself, for example to get around usage limits.
   Each account still falls under its vendor's terms of use, and it is up to you to use them within
   those terms (some plans are meant for one person, for example).
-- Extension code runs only in a WebAssembly sandbox: no network, no programs, files only inside
+- The module of an extension runs only in a WebAssembly sandbox: no network, no programs, files only inside
   the folder you have open and only if you approved it. See [SECURITY.md](../SECURITY.md).
+- Programs for the pane, yours or of an extension, have no internet. Sennit starts one only after you saw its command. On Linux and macOS they can otherwise do what you can.
 
 ## Platforms
 
@@ -326,6 +360,7 @@ the permissions you approve. See [docs/EXTENSIONS.md](EXTENSIONS.md).
 | Claude CLI | yes | yes (native installer) | yes |
 | Cursor CLI | yes | **no** (Cursor ships no Windows CLI) | yes |
 | OpenAI Codex CLI (ChatGPT sign-in) | yes | OpenAI calls native Windows experimental | yes |
+| Panes (your own programs) | tests pass; **not yet used by hand** | yes (tried by hand) | tests pass; **not yet used by hand** |
 | SSH remote (files, search, terminal) | yes | yes, **key/agent logins only** (OpenSSH for Windows cannot share a connection) | yes |
 | AI on remote folders (`sshfs`) | yes | no | needs macFUSE (untested) |
 
@@ -415,8 +450,10 @@ crates/
   voice/       microphone, speech recognition
   lsp/         language server client
   extensions/  extension packages, install-time checks, WebAssembly sandbox
+  panes/       the user's programs in the pane: starting, ending, messages
 extensions-sdk/   SDK and example for writing extensions
-docs/             architecture, roadmap, extension guide
+pane-sdk/         the extension Panes: what Claude is told, and the Python helper
+docs/             architecture, roadmap, guides for extensions and panes
 ```
 
 More in [docs/ARCHITECTURE.md](ARCHITECTURE.md). Contributing: [CONTRIBUTING.md](../CONTRIBUTING.md).

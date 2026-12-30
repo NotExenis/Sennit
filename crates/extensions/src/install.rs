@@ -112,7 +112,7 @@ pub fn install(package: &Package, root: &Path, source: Option<&str>) -> Result<I
             }
             std::fs::copy(package.dir.join(&f.rel), &to).map_err(|e| format!("{}: {e}", f.rel))?;
         }
-        let copied = package::hash_dir(&staging)?;
+        let copied = package::hash_dir(&staging, &package.manifest)?;
         if copied != package.hash {
             return Err("the files changed while they were being copied; try again".into());
         }
@@ -153,7 +153,7 @@ fn load_one(dir: &Path) -> Option<Installed> {
     if dir.file_name()?.to_str()? != manifest.id {
         return None;
     }
-    let integrity = match package::hash_dir(dir) {
+    let integrity = match package::hash_dir(dir, &manifest) {
         Ok(h) if h == state.hash => Integrity::Ok,
         Ok(_) => Integrity::Modified("the files changed after installation".into()),
         Err(e) => Integrity::Modified(e),
@@ -167,6 +167,42 @@ fn load_one(dir: &Path) -> Option<Installed> {
         integrity,
         installed_at: state.installed_at,
     })
+}
+
+/// The extensions among `inst.manifest.requires` that are not there or do not run, by id.
+pub fn missing<'a>(list: &[Installed], inst: &'a Installed) -> Vec<&'a str> {
+    fn runs(list: &[Installed], id: &str, asked: &mut Vec<String>) -> bool {
+        if asked.iter().any(|a| a == id) {
+            return true; // two that need each other
+        }
+        asked.push(id.to_owned());
+        let inst = list.iter().find(|i| i.manifest.id == id);
+        inst.is_some_and(|i| {
+            i.runnable() && i.manifest.requires.iter().all(|r| runs(list, r, asked))
+        })
+    }
+    let needs = inst.manifest.requires.iter().map(String::as_str);
+    needs
+        .filter(|id| !runs(list, id, &mut vec![inst.manifest.id.clone()]))
+        .collect()
+}
+
+/// An extension as it is on disk now, if it may run. For right before one of its programs starts.
+pub fn runnable_now(root: &Path, id: &str) -> Result<Installed, String> {
+    let list = list(root);
+    let inst = list.iter().find(|i| i.manifest.id == id);
+    let inst = inst.ok_or("Its extension is not installed any more.")?;
+    let name = &inst.manifest.name;
+    if let Integrity::Modified(why) = &inst.integrity {
+        return Err(format!("The extension {name} was changed ({why})."));
+    }
+    if !inst.enabled {
+        return Err(format!("The extension {name} is switched off."));
+    }
+    match missing(&list, inst).first() {
+        Some(id) => Err(format!("The extension {name} needs {id}.")),
+        None => Ok(inst.clone()),
+    }
 }
 
 /// Every installed extension, sorted by id. Folders that are not valid installs are skipped.
@@ -252,6 +288,43 @@ mod tests {
         assert!(uninstall(&r, "../etc").is_err() && set_enabled(&r, "a/b", true).is_err());
         let _ = fs::remove_dir_all(&r);
         let _ = fs::remove_dir_all(&src);
+    }
+
+    #[test]
+    fn an_extension_runs_only_with_what_it_requires() {
+        let lab = crate::package::pane_extension("needs");
+        let r = root("needs");
+        install(&inspect_dir(&lab).package.unwrap(), &r, None).unwrap();
+        let missing_now = || {
+            let l = list(&r);
+            let lab = l.iter().find(|i| i.manifest.id == "acme.lab").unwrap();
+            missing(&l, lab).len()
+        };
+        assert_eq!(missing_now(), 1);
+        let why = runnable_now(&r, "acme.lab").unwrap_err();
+        assert!(why.contains("needs sennit.panes"), "{why}");
+        // The other one needs it too: neither waits for the other.
+        let panes = std::fs::read_to_string(lab.join("extension.toml")).unwrap();
+        let panes = panes
+            .replace("sennit.panes", "acme.x")
+            .replace("acme.lab", "sennit.panes")
+            .replace("acme.x", "acme.lab");
+        fs::write(lab.join("extension.toml"), panes).unwrap();
+        install(&inspect_dir(&lab).package.unwrap(), &r, None).unwrap();
+        assert_eq!(missing_now(), 0);
+        assert!(runnable_now(&r, "acme.lab").is_ok());
+        set_enabled(&r, "sennit.panes", false).unwrap();
+        assert_eq!(missing_now(), 1);
+        set_enabled(&r, "sennit.panes", true).unwrap();
+        // What Python leaves behind when it runs from there counts as a change.
+        let cache = r.join("acme.lab/lab/__pycache__");
+        fs::create_dir(&cache).unwrap();
+        fs::write(cache.join("main.pyc"), "x").unwrap();
+        assert!(runnable_now(&r, "acme.lab")
+            .unwrap_err()
+            .contains("changed"));
+        let _ = fs::remove_dir_all(&r);
+        let _ = fs::remove_dir_all(&lab);
     }
 
     #[test]

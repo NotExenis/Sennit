@@ -30,6 +30,7 @@ remote = { version = "0.1.0", path = "../remote" }
 desktop = { version = "0.1.0", path = "../desktop" }
 voice = { version = "0.1.0", path = "../voice" }
 lsp = { version = "0.1.0", path = "../lsp" }
+panes = { version = "0.1.0", path = "../panes" }
 extensions = { version = "0.1.0", path = "../extensions" }
 # Both are already in the dependency tree through gpui-component; needed to implement its CompletionProvider.
 lsp-types = "0.97"

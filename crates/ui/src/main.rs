@@ -74,6 +74,11 @@ fn main() {
         desktop::run_server(&dir.unwrap_or_else(|| workbench::data_root().join("computer")));
         return;
     }
+    // Started by the app itself to look after a pane program.
+    let mut own = std::env::args_os().skip(1);
+    if own.next().is_some_and(|a| a == panes::guard::GUARD_ARG) {
+        std::process::exit(panes::guard::run(own));
+    }
     // These change the environment, so they come before anything that starts a thread.
     let terminal = terminal_command::started_in_terminal();
     let empty = terminal_command::started_empty();
@@ -154,6 +159,7 @@ fn main() {
         .detach();
         cx.on_app_quit(|_| {
             agents::end_all();
+            panes::end_all();
             async {}
         })
         .detach();

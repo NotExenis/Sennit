@@ -1,0 +1,37 @@
+[package]
+name = "panes"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+agents = { path = "../agents" }
+bytes = "1"
+getrandom = { version = "0.3", features = ["std"] }
+# The server for the tools of a program (already in the tree).
+http-body-util = "0.1"
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1.0.157"
+thiserror = "2.0.21"
+tokio = { version = "1.54.2", features = ["process", "io-util", "net", "rt-multi-thread", "macros", "sync", "time"] }
+toml = "0.8"
+
+# The filter that keeps programs off the internet (already in the tree).
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+
+# The guard on Windows: job objects, waiting for the app, AppContainers (already in the tree).
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Security_Isolation", "Win32_Storage_FileSystem", "Win32_System_JobObjects", "Win32_System_Threading"] }
+
+[dev-dependencies]
+tokio = { version = "1.54.2", features = ["test-util"] }
+
+# Plays the app, the guard and the programs in tests/process.rs.
+[[bin]]
+name = "panes-test-program"
+path = "tests/program/program.rs"
+test = false

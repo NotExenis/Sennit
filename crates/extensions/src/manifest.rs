@@ -3,13 +3,15 @@ use crate::settings::{self, SettingContribution};
 use serde::{Deserialize, Serialize};
 
 /// The newest extension API version this app implements. Version 2 added settings,
-/// keybindings, hover and definitions; everything a version 1 extension can do is unchanged.
-pub const SUPPORTED_API: u32 = 2;
+/// keybindings, hover and definitions, version 3 `[panes]` and `requires`; everything an extension
+/// for an older version can do is unchanged.
+pub const SUPPORTED_API: u32 = 3;
 /// The oldest version that still installs and runs.
 pub const MIN_API: u32 = 1;
 
-/// A capability an extension's WASM code must ask for. The user approves the list at
-/// install time and the host enforces it on every call.
+/// Something the user approves when an extension is installed. Its WASM code must ask for what it
+/// uses, and the host enforces that on every call. The last two are not for WASM code: they follow
+/// from `[panes]`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Permission {
     /// Show a short message in the app.
@@ -39,6 +41,12 @@ pub enum Permission {
     /// Answer "Go to definition". Since API 2.
     #[serde(rename = "definitions")]
     Definitions,
+    /// Bring programs that run on the computer. Since API 3.
+    #[serde(rename = "panes.programs")]
+    PanePrograms,
+    /// Tell Claude how to work. Since API 3.
+    #[serde(rename = "panes.instructions")]
+    PaneInstructions,
 }
 
 /// How much trust a permission asks for.
@@ -62,6 +70,8 @@ impl Permission {
             Permission::Commands => "commands",
             Permission::Hover => "hover",
             Permission::Definitions => "definitions",
+            Permission::PanePrograms => "panes.programs",
+            Permission::PaneInstructions => "panes.instructions",
         }
     }
 
@@ -81,6 +91,10 @@ impl Permission {
             Permission::Definitions => {
                 "Say where “Go to definition” leads, inside the folder you have open"
             }
+            Permission::PanePrograms => {
+                "Run programs on your computer, without internet. You are asked before one runs for the first time"
+            }
+            Permission::PaneInstructions => "Tell Claude how to work, in chats that have the pane",
         }
     }
 
@@ -91,10 +105,11 @@ impl Permission {
             | Permission::Commands
             | Permission::Hover
             | Permission::Definitions => Risk::Low,
-            Permission::EditorRead | Permission::EditorEdit | Permission::WorkspaceRead => {
-                Risk::Medium
-            }
-            Permission::WorkspaceWrite => Risk::High,
+            Permission::EditorRead
+            | Permission::EditorEdit
+            | Permission::WorkspaceRead
+            | Permission::PaneInstructions => Risk::Medium,
+            Permission::WorkspaceWrite | Permission::PanePrograms => Risk::High,
         }
     }
 }
@@ -179,6 +194,68 @@ pub struct WasmSection {
     pub permissions: Vec<Permission>,
 }
 
+/// What an extension brings for the pane. Since API 3. Its programs are the only code of an
+/// extension that runs outside the sandbox.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct PanesSection {
+    /// Text file told to Claude in every chat that has the pane.
+    #[serde(default)]
+    pub instructions: Option<String>,
+    /// Folders with a `pane.toml`.
+    #[serde(default)]
+    pub programs: Vec<String>,
+    /// More folders that the programs need.
+    #[serde(default)]
+    pub folders: Vec<String>,
+    /// Lets Claude open and write programs.
+    #[serde(default)]
+    pub kit: Option<PaneKit>,
+}
+
+/// What Claude needs to write a program for the pane.
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct PaneKit {
+    /// Text file that Claude reads before it writes one.
+    pub guide: String,
+    /// The second part, for programs that draw the pane themselves.
+    pub drawing: String,
+    /// Folder with the Python package that is put beside each program.
+    pub helper: String,
+}
+
+impl PanesSection {
+    /// The folders that are part of the extension with everything in them.
+    pub fn whole_folders(&self) -> impl Iterator<Item = &String> {
+        let helper = self.kit.iter().map(|k| &k.helper);
+        self.programs.iter().chain(&self.folders).chain(helper)
+    }
+
+    /// The text files Claude gets.
+    pub fn texts(&self) -> impl Iterator<Item = &String> {
+        let kit = self.kit.iter().flat_map(|k| [&k.guide, &k.drawing]);
+        self.instructions.iter().chain(kit)
+    }
+
+    fn check(&self, e: &mut Vec<String>) {
+        if self.whole_folders().count() > 20 {
+            e.push("panes: too many folders (max 20)".into());
+        }
+        if self.programs.is_empty() && !self.folders.is_empty() {
+            e.push("panes.folders is only for what panes.programs need".into());
+        }
+        for f in self.whole_folders().chain(self.texts()) {
+            if !relative_name_ok(f) {
+                e.push(format!("panes: “{f}” must be a relative path"));
+            }
+        }
+        for f in self.texts().filter(|f| !f.ends_with(".md")) {
+            e.push(format!("panes: “{f}” must be a .md file"));
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Manifest {
@@ -198,6 +275,12 @@ pub struct Manifest {
     pub contributes: Contributes,
     #[serde(default)]
     pub wasm: Option<WasmSection>,
+    /// Extensions it does nothing without, by id. Since API 3.
+    #[serde(default)]
+    pub requires: Vec<String>,
+    /// Since API 3.
+    #[serde(default)]
+    pub panes: Option<PanesSection>,
 }
 
 impl Manifest {
@@ -222,12 +305,20 @@ impl Manifest {
         }
     }
 
-    /// Permissions the module asks for (none without a module).
+    /// What the user approves: what the module asks for, and what follows from `[panes]`.
     pub fn permissions(&self) -> Vec<Permission> {
-        self.wasm
-            .as_ref()
-            .map(|w| w.permissions.clone())
-            .unwrap_or_default()
+        let module = self.wasm.as_ref().map(|w| w.permissions.clone());
+        let mut all = module.unwrap_or_default();
+        if let Some(p) = &self.panes {
+            // Claude writes and starts programs with a kit.
+            if p.whole_folders().next().is_some() {
+                all.push(Permission::PanePrograms);
+            }
+            if p.texts().next().is_some() {
+                all.push(Permission::PaneInstructions);
+            }
+        }
+        all
     }
 
     /// Everything wrong with the manifest itself (files are checked elsewhere).
@@ -270,6 +361,22 @@ impl Manifest {
                 || asks.contains(&Permission::Definitions))
         {
             e.push("hover and definitions need api = 2".into());
+        }
+        if self.api < 3 && (self.panes.is_some() || !self.requires.is_empty()) {
+            e.push("panes and requires need api = 3".into());
+        }
+        if let Some(p) = &self.panes {
+            p.check(&mut e);
+        }
+        if self.requires.len() > 5 {
+            e.push("requires lists too many extensions (max 5)".into());
+        }
+        for id in &self.requires {
+            if !valid_id(id) || *id == self.id {
+                e.push(format!(
+                    "requires: “{id}” is not the id of another extension"
+                ));
+            }
         }
         e.extend(settings::validate(&c.settings));
         self.check_keybindings(&mut e);
@@ -346,6 +453,11 @@ impl Manifest {
                         "wasm.module “{}” must be a relative path to a .wasm file",
                         w.module
                     ));
+                }
+                for p in &w.permissions {
+                    if matches!(p, Permission::PanePrograms | Permission::PaneInstructions) {
+                        e.push(format!("`{}` is not a permission for a module", p.name()));
+                    }
                 }
                 let mut p = w.permissions.clone();
                 p.sort_by_key(|x| x.name());
@@ -542,8 +654,8 @@ permissions = ["ui.notify", "completions", "commands"]
         );
         // A newer API is named as the reason, also when the manifest has fields unknown here.
         for extra in ["", "\nhover = true"] {
-            let future = GOOD.replace("api = 1", &format!("api = 3{extra}"));
-            assert!(Manifest::parse(&future).unwrap_err()[0].contains("API 3"));
+            let future = GOOD.replace("api = 1", &format!("api = 4{extra}"));
+            assert!(Manifest::parse(&future).unwrap_err()[0].contains("API 4"));
         }
         assert!(Manifest::parse(&GOOD.replace("api = 1", "api = 0")).is_err());
     }
@@ -648,6 +760,44 @@ keybindings = [{ command = "acme.ocean.hello", key = "secondary-shift-h" }]
             text.split("[wasm]").next().unwrap(),
             "hover and definitions need a [wasm]",
         );
+    }
+
+    #[test]
+    fn version_3_adds_panes_and_requires() {
+        let head = "id = \"acme.lab\"\nname = \"Lab\"\nversion = \"1.0.0\"\nauthor = \"Acme\"\n";
+        let panes =
+            "[panes]\ninstructions = \"agent.md\"\nprograms = [\"lab\"]\nfolders = [\"shared\"]\n";
+        let requires = "requires = [\"sennit.panes\"]\n";
+        let m = Manifest::parse(&format!("{head}api = 3\n{requires}{panes}")).unwrap();
+        assert_eq!(m.requires, ["sennit.panes"]);
+        let asks = [Permission::PanePrograms, Permission::PaneInstructions];
+        assert_eq!(m.permissions(), asks);
+        assert_eq!(asks.map(Permission::risk), [Risk::High, Risk::Medium]);
+        let kit = "[panes.kit]\nguide = \"g.md\"\ndrawing = \"d.md\"\nhelper = \"py/x\"\n";
+        let m = Manifest::parse(&format!("{head}api = 3\n{kit}")).unwrap();
+        assert_eq!(m.permissions(), asks);
+
+        let fails = |text: String, why: &str| {
+            let errs = Manifest::parse(&text).unwrap_err();
+            assert!(errs.iter().any(|e| e.contains(why)), "{why}: {errs:?}");
+        };
+        fails(format!("{head}api = 2\n{panes}"), "need api = 3");
+        fails(format!("{head}api = 2\n{requires}"), "need api = 3");
+        fails(
+            format!("{head}api = 3\nrequires = [\"acme.lab\"]"),
+            "requires",
+        );
+        for (from, to) in [
+            ("\"lab\"", "\"../lab\""),
+            ("shared", "/shared"),
+            ("agent.md", "agent.py"),
+        ] {
+            let bad = panes.replace(from, to);
+            fails(format!("{head}api = 3\n{bad}"), "panes: ");
+        }
+        // Not something a module can ask for.
+        let module = GOOD.replace("\"commands\"]", "\"commands\", \"panes.programs\"]");
+        fails(module, "not a permission for a module");
     }
 
     #[test]

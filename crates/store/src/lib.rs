@@ -1,5 +1,5 @@
 //! SQLite persistence: accounts now, chat history later.
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, Transaction, TransactionBehavior};
 use std::path::Path;
 
 #[derive(Debug, thiserror::Error)]
@@ -607,6 +607,22 @@ impl Db {
             params![key, value],
         )?;
         Ok(())
+    }
+
+    /// Changes a setting that other windows, which are other processes, may change as well: nothing
+    /// is written between reading the old value and writing the new one. With `None` it stays.
+    pub fn update_setting<T>(
+        &self,
+        key: &str,
+        change: impl FnOnce(Option<String>) -> (Option<String>, T),
+    ) -> Result<T> {
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        let (new, result) = change(self.get_setting(key)?);
+        if let Some(new) = new {
+            self.set_setting(key, &new)?;
+        }
+        tx.commit()?;
+        Ok(result)
     }
 
     pub fn add_account(&self, name: &str, provider: Provider, dir: &str) -> Result<Account> {
@@ -1615,6 +1631,21 @@ impl Db {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_setting_is_changed_from_what_is_stored_now() {
+        let db = Db::open_in_memory().unwrap();
+        let add = |x: &str| {
+            db.update_setting("k", |old| {
+                let old = old.unwrap_or_default();
+                (Some(format!("{old}{x}")), old)
+            })
+        };
+        assert_eq!(add("a").unwrap(), "");
+        assert_eq!(add("b").unwrap(), "a");
+        assert_eq!(db.update_setting("k", |_| (None, 1)).unwrap(), 1);
+        assert_eq!(db.get_setting("k").unwrap().unwrap(), "ab");
+    }
 
     #[test]
     fn attempt_groups_keep_their_attempts_until_closed() {

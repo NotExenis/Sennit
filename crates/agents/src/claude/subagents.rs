@@ -6,6 +6,7 @@
 //! between lines.
 use super::{parse_line, tool_summary};
 use crate::event::{AgentEvent, FileChange};
+use crate::open_pane::{self, PaneOffer};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
@@ -31,6 +32,8 @@ pub(super) struct Tracker {
     edits: HashMap<String, FileChange>,
     /// The CLI has begun on the prompt.
     begun: bool,
+    /// What the agent can ask the server for the pane.
+    offer: PaneOffer,
 }
 
 /// The result of a turn that only took note of a background task. A resumed session starts
@@ -57,6 +60,13 @@ fn text(v: &Value) -> Option<String> {
 }
 
 impl Tracker {
+    pub(super) fn new(offer: PaneOffer) -> Self {
+        Self {
+            offer,
+            ..Self::default()
+        }
+    }
+
     /// The parser for a whole run: call it with each output line in order.
     pub(super) fn into_parser(mut self) -> impl FnMut(&str) -> Vec<AgentEvent> + Send {
         move |line| self.parse(line)
@@ -66,6 +76,9 @@ impl Tracker {
         let Ok(v) = serde_json::from_str::<Value>(line) else {
             return vec![];
         };
+        if let Some(event) = open_pane::parse_request(&v, &self.offer) {
+            return vec![event];
+        }
         let kind = (v["type"].as_str(), v["subtype"].as_str());
         if let (Some("system"), Some("task_started" | "task_notification")) = kind {
             return self.task(&v).into_iter().collect();

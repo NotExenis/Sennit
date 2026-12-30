@@ -6,14 +6,15 @@
 //! denies what is not allowed and reports the denials when the turn ends; the app then asks
 //! the user and resumes the session with the answer. Anything that removes files is always
 //! asked about or denied (see `removal_rules`), even with "allow everything".
+use crate::open_pane::{self, NewPane, PaneWish};
 use serde_json::{json, Value};
 
-/// Told to the agent with every turn, so a refusal makes it look for another way before it
-/// stops and waits for the user.
-pub const DENIAL_GUIDANCE: &str = "When a tool call or command is refused for lack of permission, do not stop at once: first try to reach the same goal another way with the tools you are allowed to use (for example edit a file with the edit tool instead of `sed -i` or a shell redirect, or read it with the read tool instead of `cat`). Only when there is no other way, stop and say in one sentence what you need to be allowed to do. Deleting files is always refused until the user allows it, and a longer command that also deletes something is refused as a whole: leave deletions out of other commands, and do them last, in a command of their own.";
+/// Told to the agent in a turn in which it cannot ask, so that it stops at a refusal and leaves the
+/// decision to the user.
+pub const DENIAL_GUIDANCE: &str = "When a tool call or command is refused for lack of permission, stop there: call no more tools, do not try to reach the same goal another way, and say in one sentence what you need to be allowed to do. The user is asked about it as soon as you stop, and you go on from there once they allow it. Use the edit and read tools for files rather than shell commands, as those need permission more often. Deleting files is always refused until the user allows it, and a longer command that also deletes something is refused as a whole: leave deletions out of other commands, and do them last, in a command of their own.";
 
 /// The same for a turn in which the user is asked right away.
-pub const ASKING_GUIDANCE: &str = "When a tool call needs permission, the user is asked while you wait, and the call goes on or is refused by their answer. If they say no, do not do the same thing another way: carry on without it, or stop and say in one sentence why you need it. If a call is refused without the user having been asked, first try to reach the goal with the tools you are allowed to use. Deleting files always asks the user: leave deletions out of other commands, and do them last, in a command of their own.";
+pub const ASKING_GUIDANCE: &str = "When a tool call needs permission, the user is asked while you wait, and the call goes on or is refused by their answer. If they say no, do not do the same thing another way: carry on without it, or stop and say in one sentence why you need it. If a call is refused without the user having been asked, do not work around it either: stop and say in one sentence what you need to be allowed to do. Deleting files always asks the user: leave deletions out of other commands, and do them last, in a command of their own.";
 
 /// Tools that need no question when the user lets the agent run everything. A shell command can
 /// read and write files anywhere, so the file tools may too; without them the CLI refuses every
@@ -435,6 +436,17 @@ pub struct Question {
     pub choices: Vec<Choice>,
     /// What the tool was called with, which an answer has to give back.
     pub(crate) input: Value,
+}
+
+impl Question {
+    /// What the agent wants to have in the pane, if that is the question.
+    pub fn pane(&self) -> Option<PaneWish> {
+        match self.call.tool.as_str() {
+            open_pane::TOOL => Some(PaneWish::open(&self.input)),
+            open_pane::CREATE_TOOL => Some(PaneWish::Create(NewPane::read(&self.input))),
+            _ => None,
+        }
+    }
 }
 
 /// A question with options the agent asks (its `AskUserQuestion` tool).

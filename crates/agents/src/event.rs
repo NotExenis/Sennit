@@ -288,6 +288,16 @@ pub enum AgentEvent {
     Asks(Question),
     /// The question with this id needs no answer any more.
     AskEnded(String),
+    /// The agent wants to open a program in the pane and waits for `RunInput::answer_pane`. That the
+    /// user agreed is for the app to know: rules of the project may have allowed the call.
+    OpensPane(crate::open_pane::PaneCall),
+    /// The CLI took the servers of `RunInput::give_servers`, or says why not. `id`: of the call.
+    ServersGiven {
+        id: String,
+        problem: Option<String>,
+    },
+    /// A line for the CLI, written at once. Never leaves this crate.
+    Reply(String),
     /// Calls the CLI refused because they were not allowed; sent just before `Done`.
     Denied(Vec<Denial>),
     /// A message sent with `RunInput::send` during the run reached the agent (the text is
@@ -388,6 +398,9 @@ pub struct RunRequest {
     pub mcp_config: Option<PathBuf>,
     /// The app's own MCP servers for this turn, on top of that file. Claude only.
     pub mcp_own: Vec<crate::mcp::McpServer>,
+    /// What the agent is told about the pane and can open there during the turn. `None`: the chat has
+    /// no pane. Only with `ask`.
+    pub panes: Option<crate::open_pane::PaneOffer>,
     /// Claude options the chat was started with (see `options::parse`). Claude only.
     pub extra_args: Vec<String>,
     /// Image files the model should see with this prompt (see `images::is_image`). Claude

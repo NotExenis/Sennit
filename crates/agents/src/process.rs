@@ -306,11 +306,16 @@ fn spawn_inner(
                 let mut lines = BufReader::new(stdout).lines();
                 loop {
                     let mut out = Vec::new();
+                    let mut replies = Vec::new();
                     tokio::select! {
                         biased;
                         line = lines.next_line() => {
                             let Ok(Some(line)) = line else { break };
                             for ev in parse(&line) {
+                                if let AgentEvent::Reply(line) = ev {
+                                    replies.push(line);
+                                    continue;
+                                }
                                 if let AgentEvent::BackgroundCommands(now) = &ev {
                                     note_commands(pid, !now.is_empty());
                                 }
@@ -342,6 +347,12 @@ fn spawn_inner(
                             // The CLI did not start on the late message: end with the turn it gave.
                             out.extend(steering.held.take());
                             finished = true;
+                        }
+                    }
+                    for line in replies {
+                        if let Some(s) = stdin.as_mut() {
+                            let _ = s.write_all(line.as_bytes()).await;
+                            let _ = s.flush().await;
                         }
                     }
                     if finished {

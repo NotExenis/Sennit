@@ -27,6 +27,10 @@ another dependency pulls it in anyway, so it costs no extra build time or size.
 
 `jiff` in ui (local time and dates; already in the tree through `trash`). It reads the system's time zone; on Windows it brings its own list of zones.
 
+## Panes
+
+`toml` (`pane.toml`), `getrandom` (the token that a program's tools are asked with) `windows-sys` (the job object that ends a program with everything it started, and the AppContainer that keeps it off the internet) and `libc` (the same on Linux) in panes: all already in the tree. `hyper`, `hyper-util`, `http-body-util` and `bytes` in panes for the server that Claude asks for the tools of a program: HTTP is too easy to get wrong by hand. All already in the tree through gpui's HTTP client; its server part adds `httpdate`, a small crate without dependencies.
+
 ## Search and file style
 
 `regex` (project search patterns; already in the tree through gpui), `ignore` (walks folders the way git sees them, `.gitignore` rules are too subtle to write by hand; was already built for a proc macro) and `globset` (comes with `ignore`; `.editorconfig` section names) in ui.

@@ -4,17 +4,29 @@
 #![cfg(unix)]
 
 use agents::claude::{probe, ClaudeBackend};
-use agents::{AgentBackend, AgentEvent, Answer, RunRequest};
+use agents::mcp::{McpServer, Transport};
+use agents::{AgentBackend, AgentEvent, Answer, PaneOffer, PaneProgram, RunRequest};
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 /// Asks to run `rm a.txt` if it may ask, and replies with the answer it got.
 const CLAUDE: &str = r#"#!/bin/sh
 case "$*" in
-  --help) echo "  --permission-prompts <target>"; exit;;
+  --help) [ -e "$0.broken" ] && exit 1; echo "  --permission-prompts <target>"; exit;;
 esac
 printf '%s\n' "$@" > "$CLAUDE_CONFIG_DIR/args"
 read -r prompt
+case "$*" in *sennit-panes*)
+  mcp() { echo "{\"type\":\"control_request\",\"request_id\":\"$1\",\"request\":{\"subtype\":\"mcp_message\",\"server_name\":\"sennit-panes\",\"message\":$2}}"; }
+  mcp m1 '{"id":0,"method":"initialize","params":{"protocolVersion":"1"}}'
+  read -r a; case "$a" in *serverInfo*) ;; *) exit 1;; esac
+  mcp m2 '{"id":1,"method":"tools/call","params":{"name":"open","arguments":{"name":"lab"}}}'
+  read -r a; case "$a" in *mcp_set_servers*pane-lab*) ;; *) exit 1;; esac
+  echo '{"type":"control_response","response":{"subtype":"success","request_id":"pane:m2","response":{"added":["pane-lab"],"errors":{}}}}'
+  read -r a; case "$a" in *"it is open"*) ;; *) exit 1;; esac
+  echo '{"type":"result","result":"opened","is_error":false,"session_id":"s"}'
+  exit;;
+esac
 got=blocked
 case "$*" in *--permission-prompt-tool=stdio*)
   echo '{"type":"control_request","request_id":"r1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"rm a.txt"},"tool_use_id":"t1"}}'
@@ -42,6 +54,7 @@ fn request(dir: &Path, ask: bool, extra_args: Vec<String>) -> RunRequest {
         instructions: String::new(),
         mcp_config: None,
         mcp_own: Vec::new(),
+        panes: None,
         extra_args,
         images: Vec::new(),
     }
@@ -86,6 +99,13 @@ async fn questions_are_answered_during_the_turn_and_removals_never_slip_through(
     assert_eq!((asked, reply.as_str()), (0, "blocked"));
     assert!(has(&args, "--disallowedTools") && has(&args, "Bash(rm:*)"));
 
+    // A look that failed is not the last one.
+    std::fs::write(d.join("claude.broken"), "").unwrap();
+    probe().await;
+    let (asked, ..) = turn(request(&d, true, Vec::new()), yes()).await;
+    assert_eq!(asked, 0);
+    std::fs::remove_file(d.join("claude.broken")).unwrap();
+
     probe().await;
     let (asked, reply, args) = turn(request(&d, true, Vec::new()), yes()).await;
     assert_eq!((asked, reply.as_str()), (1, "yes"));
@@ -106,5 +126,50 @@ async fn questions_are_answered_during_the_turn_and_removals_never_slip_through(
         assert_eq!((asked, reply.as_str()), (0, "blocked"));
         assert!(has(&args, "Bash(rm:*)"));
     }
+    a_pane_is_opened_during_the_turn(&d).await;
     let _ = std::fs::remove_dir_all(&d);
+}
+
+async fn a_pane_is_opened_during_the_turn(d: &Path) {
+    let mut req = request(d, true, Vec::new());
+    req.panes = Some(PaneOffer {
+        programs: vec![PaneProgram {
+            name: "lab".into(),
+            title: "Lab".into(),
+            code: None,
+        }],
+        ..Default::default()
+    });
+    let mut run = ClaudeBackend.start(req).unwrap();
+    let input = run.input().unwrap();
+    let (mut call, mut reply) = (None, String::new());
+    while let Some(ev) = run.recv().await {
+        match ev {
+            AgentEvent::OpensPane(c) => {
+                assert_eq!(c.name, "lab");
+                let server = McpServer {
+                    name: "pane-lab".into(),
+                    transport: Transport::Http {
+                        url: "http://127.0.0.1:1/mcp".into(),
+                        sse: false,
+                        headers: Vec::new(),
+                    },
+                    enabled: true,
+                    trusted: false,
+                };
+                assert!(input.give_servers(&c, &[server]));
+                call = Some(c);
+            }
+            AgentEvent::ServersGiven { id, problem } => {
+                let call = call.as_ref().unwrap();
+                assert_eq!((id, problem), (call.id.clone(), None));
+                assert!(input.answer_pane(call, Ok("it is open")));
+            }
+            AgentEvent::Reply(_) => panic!("for the CLI, not for the app"),
+            AgentEvent::Done { text, .. } => reply = text,
+            AgentEvent::Error(e) => panic!("{e}"),
+            _ => {}
+        }
+    }
+    assert_eq!(reply, "opened");
 }

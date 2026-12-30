@@ -14,6 +14,7 @@ use gpui_kit::*;
 use std::path::PathBuf;
 
 /// The tabs after the setting categories.
+pub(crate) const PANES_TAB: usize = CATEGORIES.len() - 1;
 pub(crate) const USAGE_TAB: usize = CATEGORIES.len();
 pub(crate) const KEYBOARD_TAB: usize = USAGE_TAB + 1;
 const ABOUT_TAB: usize = USAGE_TAB + 2;
@@ -666,6 +667,11 @@ impl Workbench {
                     let f = filter.trim().to_lowercase();
                     f.is_empty() || w.contains(&f) || f.contains(w)
                 });
+            let panes_here = *category == "Panes"
+                && ["pane", "program", "command", "tool"].iter().any(|w| {
+                    let f = filter.trim().to_lowercase();
+                    f.is_empty() || w.contains(&f) || f.contains(w)
+                });
             let colors = if *category == "Appearance" {
                 self.color_cards(&filter, window, cx)
             } else {
@@ -676,7 +682,13 @@ impl Workbench {
             } else {
                 Default::default()
             };
-            if defs.is_empty() && bars.is_empty() && !tools_here && !mcp_here && colors.is_empty() {
+            if defs.is_empty()
+                && bars.is_empty()
+                && !tools_here
+                && !mcp_here
+                && !panes_here
+                && colors.is_empty()
+            {
                 continue;
             }
             let mut card = widgets::card(&theme).gap_4();
@@ -705,6 +717,10 @@ impl Workbench {
             }
             if mcp_here {
                 page = page.child(self.mcp_card(cx));
+                shown += 1;
+            }
+            if panes_here {
+                page = page.child(self.panes_card(cx));
                 shown += 1;
             }
         }

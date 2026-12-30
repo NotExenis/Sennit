@@ -1,9 +1,10 @@
 //! Looking inside an extension folder before anything is installed: every check lives
 //! here, and the review screen shows what it found.
-use crate::manifest::{relative_name_ok, Manifest};
+use crate::manifest::{plain_text, relative_name_ok, Manifest};
 use crate::wasm::{self, ModuleInfo};
 use crate::{snippets, theme};
 use sha2::{Digest, Sha256};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 pub const MANIFEST_FILE: &str = "extension.toml";
@@ -12,9 +13,17 @@ const MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_TEXT_FILE_BYTES: u64 = 1024 * 1024;
 const MAX_TOTAL_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_DEPTH: usize = 6;
+/// The most of a text that Claude is told with every chat, and of one it reads when it needs it.
+const MAX_INSTRUCTIONS: usize = 8 * 1024;
+const MAX_GUIDE: usize = 64 * 1024;
+/// What starts a program for the pane, in its folder.
+const PANE_FILE: &str = "pane.toml";
 
 /// File types an extension may contain: data and a WASM module, never scripts or programs.
 const ALLOWED_EXTENSIONS: &[&str] = &["toml", "json", "md", "txt", "wasm"];
+/// What the folders of `[panes]` may contain too: scripts, which anyone can read. Never an
+/// executable or a library.
+const PANE_EXTENSIONS: &[&str] = &["py", "js", "csv"];
 const ALLOWED_NAMES: &[&str] = &["LICENSE", "NOTICE", "README"];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -36,6 +45,8 @@ pub struct Package {
     pub module: Option<ModuleInfo>,
     pub theme_names: Vec<String>,
     pub snippet_count: usize,
+    /// What Claude is told in every chat that has the pane.
+    pub instructions: Option<String>,
 }
 
 /// What looking at a folder found: a package if it is acceptable, the problems if not.
@@ -48,16 +59,63 @@ pub struct Report {
     pub warnings: Vec<String>,
 }
 
-fn file_type_ok(name: &str) -> bool {
-    ALLOWED_NAMES.contains(&name)
-        || name
-            .rsplit_once('.')
-            .is_some_and(|(_, ext)| ALLOWED_EXTENSIONS.contains(&ext))
+/// Why a file of this type may not be there.
+fn check_file_type(rel: &str, manifest: &Manifest) -> Result<(), String> {
+    let name = rel.rsplit('/').next().unwrap_or(rel);
+    let end = name.rsplit_once('.').map_or("", |(_, end)| end);
+    let mut folders = manifest.panes.iter().flat_map(|p| p.whole_folders());
+    let of_pane = folders.any(|f| {
+        rel.strip_prefix(f.as_str())
+            .is_some_and(|r| r.starts_with('/'))
+    });
+    if ALLOWED_NAMES.contains(&name)
+        || ALLOWED_EXTENSIONS.contains(&end)
+        || (of_pane && PANE_EXTENSIONS.contains(&end))
+    {
+        return Ok(());
+    }
+    let more = if of_pane {
+        ", or for the pane py, js and csv"
+    } else {
+        ""
+    };
+    Err(format!(
+        "{rel}: this file type is not allowed (only toml, json, md, txt and wasm{more})"
+    ))
+}
+
+/// Adds the files in a folder of the extension, except hidden ones and what Python leaves there.
+fn files_in(dir: &Path, folder: &str, rels: &mut BTreeSet<String>, errors: &mut Vec<String>) {
+    if folder.matches('/').count() >= MAX_DEPTH {
+        errors.push(format!(
+            "{folder}: folders nested deeper than {MAX_DEPTH} levels"
+        ));
+        return;
+    }
+    // A link could lead anywhere, also in a circle.
+    let plain = std::fs::symlink_metadata(dir.join(folder)).is_ok_and(|m| m.is_dir());
+    let entries = std::fs::read_dir(dir.join(folder)).ok().filter(|_| plain);
+    let Some(entries) = entries else {
+        errors.push(format!("{folder}: there is no such folder"));
+        return;
+    };
+    for e in entries.flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') || name == "__pycache__" {
+            continue;
+        }
+        let rel = format!("{folder}/{name}");
+        if e.file_type().is_ok_and(|t| t.is_dir()) {
+            files_in(dir, &rel, rels, errors);
+        } else {
+            rels.insert(rel);
+        }
+    }
 }
 
 /// The files of an extension folder, hidden entries skipped, in a stable order. Fails on
 /// anything that is not allowed (symlinks, odd names, other file types, too much data).
-pub fn collect_files(dir: &Path) -> Result<Vec<FileEntry>, Vec<String>> {
+fn collect_files(dir: &Path, manifest: &Manifest) -> Result<Vec<FileEntry>, Vec<String>> {
     let mut files = Vec::new();
     let mut errors = Vec::new();
     let mut stack = vec![(dir.to_path_buf(), 0usize)];
@@ -99,10 +157,8 @@ pub fn collect_files(dir: &Path) -> Result<Vec<FileEntry>, Vec<String>> {
                     errors.push(format!(
                         "{rel}: file names may only use letters, digits, spaces and . _ -"
                     ));
-                } else if !file_type_ok(&name) {
-                    errors.push(format!(
-                        "{rel}: this file type is not allowed (only toml, json, md, txt and wasm)"
-                    ));
+                } else if let Err(e) = check_file_type(&rel, manifest) {
+                    errors.push(e);
                 } else {
                     let limit = if name.ends_with(".wasm") {
                         MAX_FILE_BYTES
@@ -142,11 +198,13 @@ pub fn collect_files(dir: &Path) -> Result<Vec<FileEntry>, Vec<String>> {
 }
 
 /// The files of a source folder that become the extension: the manifest, the files it
-/// references, and top-level README / LICENSE / NOTICE. Everything else in the folder
+/// references, the folders of `[panes]` with everything in them, and top-level README / LICENSE /
+/// NOTICE. Everything else in the folder
 /// (source code, build files, other docs) is ignored: never copied, hashed or run.
 /// Referenced files must be regular files of an allowed type and size.
 fn select_files(dir: &Path, manifest: &Manifest) -> Result<Vec<FileEntry>, Vec<String>> {
-    let mut rels: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    let mut rels: BTreeSet<String> = BTreeSet::new();
+    let mut errors = Vec::new();
     rels.insert(MANIFEST_FILE.to_string());
     for t in &manifest.contributes.themes {
         rels.insert(t.file.clone());
@@ -156,6 +214,12 @@ fn select_files(dir: &Path, manifest: &Manifest) -> Result<Vec<FileEntry>, Vec<S
     }
     if let Some(w) = &manifest.wasm {
         rels.insert(w.module.clone());
+    }
+    if let Some(p) = &manifest.panes {
+        rels.extend(p.texts().cloned());
+        for folder in p.whole_folders() {
+            files_in(dir, folder, &mut rels, &mut errors);
+        }
     }
     if let Ok(rd) = std::fs::read_dir(dir) {
         for e in rd.flatten() {
@@ -167,8 +231,10 @@ fn select_files(dir: &Path, manifest: &Manifest) -> Result<Vec<FileEntry>, Vec<S
             }
         }
     }
+    if rels.len() > MAX_FILES {
+        errors.push(format!("more than {MAX_FILES} files"));
+    }
     let mut files = Vec::new();
-    let mut errors = Vec::new();
     let mut total = 0u64;
     for rel in rels {
         if !relative_name_ok(&rel) {
@@ -185,7 +251,6 @@ fn select_files(dir: &Path, manifest: &Manifest) -> Result<Vec<FileEntry>, Vec<S
             ));
             continue;
         }
-        let name = rel.rsplit('/').next().unwrap_or(&rel);
         let Ok(meta) = std::fs::symlink_metadata(dir.join(&rel)) else {
             continue; // reported by the checks that need the file
         };
@@ -193,12 +258,10 @@ fn select_files(dir: &Path, manifest: &Manifest) -> Result<Vec<FileEntry>, Vec<S
             errors.push(format!("{rel}: symbolic links are not allowed"));
         } else if !meta.is_file() {
             errors.push(format!("{rel}: not a regular file"));
-        } else if !file_type_ok(name) {
-            errors.push(format!(
-                "{rel}: this file type is not allowed (only toml, json, md, txt and wasm)"
-            ));
+        } else if let Err(e) = check_file_type(&rel, manifest) {
+            errors.push(e);
         } else {
-            let limit = if name.ends_with(".wasm") {
+            let limit = if rel.ends_with(".wasm") {
                 MAX_FILE_BYTES
             } else {
                 MAX_TEXT_FILE_BYTES
@@ -249,13 +312,44 @@ pub fn hash_files(dir: &Path, files: &[FileEntry]) -> std::io::Result<String> {
 }
 
 /// Recomputes the hash of an installed folder (used to detect tampering).
-pub fn hash_dir(dir: &Path) -> Result<String, String> {
-    let files = collect_files(dir).map_err(|e| e.join("; "))?;
+pub fn hash_dir(dir: &Path, manifest: &Manifest) -> Result<String, String> {
+    let files = collect_files(dir, manifest).map_err(|e| e.join("; "))?;
     hash_files(dir, &files).map_err(|e| e.to_string())
 }
 
 fn read_text(dir: &Path, rel: &str) -> Result<String, String> {
     std::fs::read_to_string(dir.join(rel)).map_err(|e| format!("{rel}: {e}"))
+}
+
+/// A text for Claude. The user is shown what it is told, so nothing in it may be hidden.
+fn read_for_claude(dir: &Path, rel: &str, most: usize) -> Result<String, String> {
+    let text = read_text(dir, rel)?;
+    if text.trim().is_empty() || text.len() > most {
+        return Err(format!("{rel}: has to have 1 to {most} bytes"));
+    }
+    if !text.lines().all(|l| plain_text(&l.replace('\t', " "))) {
+        return Err(format!("{rel}: has characters that cannot be seen"));
+    }
+    Ok(text)
+}
+
+/// The text Claude is told. Everything that is wrong in `[panes]` is added to `errors`.
+fn check_panes(dir: &Path, manifest: &Manifest, errors: &mut Vec<String>) -> Option<String> {
+    let panes = manifest.panes.as_ref()?;
+    for folder in &panes.programs {
+        if !dir.join(folder).join(PANE_FILE).is_file() {
+            errors.push(format!("{folder}: there is no {PANE_FILE}"));
+        }
+    }
+    if let Some(kit) = &panes.kit {
+        if !dir.join(&kit.helper).join("__init__.py").is_file() {
+            errors.push(format!("{}: this is not a Python package", kit.helper));
+        }
+        let texts = [&kit.guide, &kit.drawing].map(|rel| read_for_claude(dir, rel, MAX_GUIDE));
+        errors.extend(texts.into_iter().filter_map(Result::err));
+    }
+    let text = read_for_claude(dir, panes.instructions.as_ref()?, MAX_INSTRUCTIONS);
+    text.map_err(|e| errors.push(e)).ok()
 }
 
 /// Runs every install-time check on a folder.
@@ -365,7 +459,11 @@ pub fn inspect_dir(dir: &Path) -> Report {
             }
         }
     }
-    if manifest.contributes == Default::default() && manifest.wasm.is_none() {
+    let instructions = check_panes(dir, &manifest, &mut r.errors);
+    if manifest.contributes == Default::default()
+        && manifest.wasm.is_none()
+        && manifest.panes.is_none()
+    {
         r.warnings.push("this extension contributes nothing".into());
     }
     if !r.errors.is_empty() {
@@ -383,6 +481,7 @@ pub fn inspect_dir(dir: &Path) -> Report {
                 module,
                 theme_names,
                 snippet_count,
+                instructions,
             });
         }
         Err(e) => r.errors.push(format!("cannot read the files: {e}")),
@@ -391,7 +490,7 @@ pub fn inspect_dir(dir: &Path) -> Report {
 }
 
 #[cfg(test)]
-pub(crate) use tests::good_extension;
+pub(crate) use tests::{good_extension, pane_extension};
 
 #[cfg(test)]
 mod tests {
@@ -454,9 +553,9 @@ permissions = ["completions"]
         assert!(p.module.unwrap().has_completions);
         assert_eq!(p.hash.len(), 64);
         // The hash changes with any content change and is stable otherwise.
-        assert_eq!(hash_dir(&d).unwrap(), p.hash);
+        assert_eq!(hash_dir(&d, &p.manifest).unwrap(), p.hash);
         fs::write(d.join("README.md"), "# changed").unwrap();
-        assert_ne!(hash_dir(&d).unwrap(), p.hash);
+        assert_ne!(hash_dir(&d, &p.manifest).unwrap(), p.hash);
         let _ = fs::remove_dir_all(&d);
     }
 
@@ -583,6 +682,67 @@ permissions = ["completions"]
             .any(|e| e.contains("nested deeper")));
         let _ = fs::remove_dir_all(&d);
         let _ = fs::remove_dir_all(&root);
+    }
+
+    /// An extension with a program for the pane, which needs `sennit.panes`.
+    pub(crate) fn pane_extension(name: &str) -> PathBuf {
+        let d = tmp(name);
+        for (rel, text) in [
+            (
+                "extension.toml",
+                "id = \"acme.lab\"\nname = \"Lab\"\nversion = \"0.1.0\"\nauthor = \"Acme\"\napi = 3\nrequires = [\"sennit.panes\"]\n[panes]\ninstructions = \"agent.md\"\nprograms = [\"lab\"]\nfolders = [\"shared\"]\n",
+            ),
+            ("agent.md", "Use the lab for backtests.\n"),
+            ("lab/pane.toml", "name = \"lab\""),
+            ("lab/main.py", "print(1)"),
+            ("lab/__pycache__/main.pyc", "x"),
+            ("shared/deep/a.py", ""),
+            ("other/not-part-of-it.py", ""),
+            ("setup.py", ""),
+        ] {
+            fs::create_dir_all(d.join(rel).parent().unwrap()).unwrap();
+            fs::write(d.join(rel), text).unwrap();
+        }
+        d
+    }
+
+    #[test]
+    fn scripts_are_only_allowed_in_the_folders_for_the_pane() {
+        let d = pane_extension("panes");
+        let r = inspect_dir(&d);
+        let p = r.package.unwrap_or_else(|| panic!("{:?}", r.errors));
+        let names: Vec<&str> = p.files.iter().map(|f| f.rel.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "agent.md",
+                "extension.toml",
+                "lab/main.py",
+                "lab/pane.toml",
+                "shared/deep/a.py"
+            ]
+        );
+        assert_eq!(p.instructions.unwrap(), "Use the lab for backtests.\n");
+        let fails = |rel: &str, text: &str, why: &str| {
+            let before = fs::read(d.join(rel)).ok();
+            fs::write(d.join(rel), text).unwrap();
+            let r = inspect_dir(&d);
+            assert!(r.package.is_none(), "{rel}");
+            assert!(r.errors.iter().any(|e| e.contains(why)), "{:?}", r.errors);
+            match before {
+                Some(text) => fs::write(d.join(rel), text).unwrap(),
+                None => fs::remove_file(d.join(rel)).unwrap(),
+            }
+        };
+        fails("lab/tool.exe", "MZ", "file type is not allowed");
+        fails("shared/fast.pyd", "MZ", "file type is not allowed");
+        fails("agent.md", "Do this.\u{202e}", "cannot be seen");
+        fails("agent.md", &"x".repeat(MAX_INSTRUCTIONS + 1), "bytes");
+        fs::remove_file(d.join("lab/pane.toml")).unwrap();
+        assert!(inspect_dir(&d).errors[0].contains("no pane.toml"));
+        fs::remove_dir_all(d.join("shared")).unwrap();
+        assert!(inspect_dir(&d).errors[0].contains("no such folder"));
+        let _ = fs::remove_dir_all(&d);
     }
 
     #[test]

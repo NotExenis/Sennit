@@ -53,6 +53,7 @@ async fn no_way_of_starting_claude_passes_an_api_key_on() {
         instructions: String::new(),
         mcp_config: None,
         mcp_own: Vec::new(),
+        panes: None,
         extra_args: Vec::new(),
         images: Vec::new(),
     };

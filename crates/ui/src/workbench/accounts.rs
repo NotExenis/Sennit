@@ -26,6 +26,7 @@ impl Workbench {
                 )
             })
             .collect();
+        // A turn waits for this, so have it ready.
         if ids.iter().any(|(_, p, _)| *p == Provider::Claude) {
             cx.spawn(async move |_, _| bridge::run(agents::claude::probe()).await)
                 .detach();

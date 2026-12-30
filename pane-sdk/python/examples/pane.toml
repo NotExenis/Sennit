@@ -1,0 +1,8 @@
+name = "backtest-example"
+title = "Backtest example"
+
+[command]
+# `./` is this folder. Without it, Python would look in the project that is open.
+windows = ["python", "./heatmap.py"]
+linux = ["python3", "./heatmap.py"]
+macos = ["python3", "./heatmap.py"]

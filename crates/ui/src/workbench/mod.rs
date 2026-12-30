@@ -64,6 +64,7 @@ mod signature;
 mod suggestions;
 pub(crate) use appearance::ResetAppearance;
 pub(crate) use blame::ToggleBlame;
+pub(crate) use panes::TogglePane;
 pub(crate) use rail::ToggleRail;
 pub(crate) use save_as::{NewUntitledFile, SaveAs};
 pub(crate) use side_pane::SidePane;
@@ -92,6 +93,7 @@ mod models;
 mod next_idea;
 mod notify;
 mod palette;
+mod panes;
 mod pasted;
 mod project;
 mod proof_view;
@@ -418,6 +420,8 @@ pub struct ActiveRun {
     pub forms: HashMap<String, choices::ChoiceForm>,
     /// Calls (by id) the user said no to, so nobody asks about them again after the reply.
     pub said_no: Vec<String>,
+    /// Programs the agent opens in the pane.
+    pub panes: panes::by_claude::Openings,
     /// Sends messages into the turn, when the CLI takes them (Claude).
     pub input: Option<agents::RunInput>,
     /// Size of the conversation after the agent's latest step, when the CLI reports it.
@@ -852,6 +856,7 @@ pub struct Workbench {
     /// The side bar was closed with its bar's close button.
     pub(crate) sidebar_closed: bool,
     pub(crate) zen: Option<zen::Zen>,
+    pub(crate) panes: panes::Panes,
     pub(crate) bars: bars_view::Bars,
     pub(crate) looks: looks_view::Looks,
     pub(crate) project_look: looks_view::ProjectLook,
@@ -1422,6 +1427,7 @@ impl Workbench {
             sidebar_wanted: false,
             sidebar_closed: false,
             zen: None,
+            panes: panes::Panes::new(cx),
             bars,
             looks,
             project_look: Default::default(),
@@ -1581,6 +1587,11 @@ impl Workbench {
                 window,
                 cx,
             );
+        }
+        // Developer aid: `SENNIT_PANE="python demo.py"` starts that program in the pane.
+        #[cfg(debug_assertions)] // developer aid: compiled out of release builds
+        if let Ok(command) = std::env::var("SENNIT_PANE") {
+            this.start_pane(panes::Spec::from_line(&command), window, cx);
         }
         this.system_appearance(window.appearance(), cx);
         cx.observe_window_appearance(window, |this, window, cx| {
@@ -1781,6 +1792,7 @@ impl Render for Workbench {
         };
 
         let zen = self.zen_shown();
+        let main = self.beside_pane(main, window, cx);
         let rail = (!zen && self.settings.bool("show_rail"))
             .then(|| self.view_rail(cx).into_any_element());
         let (rail_left, rail_right) = match self.rail_on_right() {
@@ -1799,6 +1811,7 @@ impl Render for Workbench {
         let root = save_as::register(root, cx);
         let root = blame::register(root, cx);
         let root = zen::register(root, cx);
+        let root = panes::register(root, cx);
         let root = rail::register(root, cx);
         let root = composer_menu::register(root, cx);
         let root = chat_find::register(root, cx);

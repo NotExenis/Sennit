@@ -59,6 +59,9 @@ jobs:
             python3 scripts/test-annotations.py < test-output.txt
             exit 1
           }
+      - name: Test the Python helper for panes
+        run: python3 -m unittest
+        working-directory: pane-sdk/python
 
   extension-sdk:
     name: extension SDK builds to WebAssembly

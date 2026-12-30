@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/store", "crates/agents", "crates/skills", "crates/terminal", "crates/remote", "crates/extensions", "crates/lsp", "crates/desktop", "crates/voice", "crates/ui"]
+members = ["crates/store", "crates/agents", "crates/skills", "crates/terminal", "crates/remote", "crates/extensions", "crates/lsp", "crates/desktop", "crates/voice", "crates/panes", "crates/ui"]
 exclude = ["extensions-sdk"]
 
 [workspace.package]
@@ -13,6 +13,10 @@ publish = false
 # tree-sitter, the markdown renderer) is optimized. Unoptimized, they made every frame 10-50x
 # slower, which is most of what "the IDE lags" meant when running with `cargo run`.
 [profile.dev.package."*"]
+opt-level = 3
+
+# Converts every picture a pane program sends.
+[profile.dev.package.panes]
 opt-level = 3
 
 [profile.release]

@@ -124,6 +124,7 @@ pub const CATEGORIES: &[&str] = &[
     "Terminal",
     "Chat and agent",
     "Remote",
+    "Panes",
 ];
 
 /// Every setting. The key is also the database key (the first few predate this registry).
@@ -475,11 +476,24 @@ fn default_string(def: &Def) -> String {
     }
 }
 
+pub const TOOLS_KEY: &str = "agent_allowed_tools";
+
+/// The usable tool patterns in the stored text.
+pub fn tool_list(stored: Option<String>) -> Vec<String> {
+    let text = stored.unwrap_or_default();
+    text.lines()
+        .filter(|l| validate_tool(l).is_ok() && !agents::is_removal_rule(l))
+        .map(str::to_owned)
+        .collect()
+}
+
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Settings {
     values: HashMap<String, String>,
     /// Tool patterns Claude may use without asking (`--allowedTools`); edited as a list.
     pub allowed_tools: Vec<String>,
+    /// That list as it was last read or saved, to know what was changed here.
+    stored_tools: Vec<String>,
     /// Accounts the user let run commands (see `agent_ask_first_command`).
     commands_ok: Vec<i64>,
 }
@@ -492,17 +506,8 @@ impl Settings {
                 s.values.insert(d.key.to_string(), normalize(d, &raw));
             }
         }
-        s.allowed_tools = db
-            .get_setting("agent_allowed_tools")
-            .ok()
-            .flatten()
-            .map(|t| {
-                t.lines()
-                    .filter(|l| validate_tool(l).is_ok() && !agents::is_removal_rule(l))
-                    .map(str::to_owned)
-                    .collect()
-            })
-            .unwrap_or_default();
+        s.allowed_tools = tool_list(db.get_setting(TOOLS_KEY).ok().flatten());
+        s.stored_tools = s.allowed_tools.clone();
         s.commands_ok = db
             .get_setting("agent_commands_ok")
             .ok()
@@ -583,8 +588,31 @@ impl Settings {
         self.values.remove(key);
     }
 
-    pub fn save_tools(&self, db: &Db) {
-        let _ = db.set_setting("agent_allowed_tools", &self.allowed_tools.join("\n"));
+    pub fn save_tools(&mut self, db: &Db) {
+        self.change_tools(db, |_| {});
+    }
+
+    /// Saves the tool list after one more change. Other windows have a copy of their own: what
+    /// they added or took away since stays that way.
+    pub fn change_tools(&mut self, db: &Db, change: impl Fn(&mut Vec<String>)) {
+        let mut list = self.allowed_tools.clone();
+        let saved = db.update_setting(TOOLS_KEY, |stored| {
+            list = tool_list(stored);
+            list.retain(|t| self.allowed_tools.contains(t) || !self.stored_tools.contains(t));
+            for t in &self.allowed_tools {
+                if !self.stored_tools.contains(t) && !list.contains(t) {
+                    list.push(t.clone());
+                }
+            }
+            change(&mut list);
+            (Some(list.join("\n")), ())
+        });
+        if saved.is_ok() {
+            self.stored_tools = list.clone();
+            self.allowed_tools = list;
+        } else {
+            change(&mut self.allowed_tools);
+        }
     }
 
     /// Adds a tool pattern (no duplicates). Returns an error message if it is not valid.
@@ -734,6 +762,24 @@ mod tests {
         let s = Settings::load(&db);
         assert!(!s.bool("restore_workspace") && !s.bool("allow_edits"));
         assert_eq!(s.allowed_tools, ["Bash(make:*)", "WebFetch"]);
+    }
+
+    #[core::prelude::v1::test]
+    fn windows_keep_each_others_tools() {
+        let db = Db::open_in_memory().unwrap();
+        db.set_setting(TOOLS_KEY, "Read\nmcp__pane-a").unwrap();
+        let (mut one, mut two) = (Settings::load(&db), Settings::load(&db));
+        one.change_tools(&db, |list| list.retain(|t| t != "mcp__pane-a"));
+        // Still in the copy of the other window, which adds something else.
+        two.add_tool("WebFetch").unwrap();
+        two.save_tools(&db);
+        assert_eq!(two.allowed_tools, ["Read", "WebFetch"]);
+        assert_eq!(Settings::load(&db).allowed_tools, two.allowed_tools);
+        // One that is only in the database is taken away too.
+        one.change_tools(&db, |list| list.retain(|t| t != "WebFetch"));
+        two.save_tools(&db);
+        assert_eq!(two.allowed_tools, ["Read"]);
+        assert_eq!(Settings::load(&db).allowed_tools, ["Read"]);
     }
 
     #[core::prelude::v1::test]
