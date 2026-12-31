@@ -718,17 +718,46 @@ login shell never parses our quoting; file content travels base64-encoded; saves
 conflict-checked with a size+mtime stamp. Connections are shared through OpenSSH multiplexing
 (`ControlMaster`) where it exists (Linux/macOS). Windows' OpenSSH lacks it: every operation opens
 its own connection, so logins must be key/agent based. Anything interactive (password,
-passphrase, host key) happens in a real terminal pane. For the AI on a remote folder, the folder
-is mounted with `sshfs` and the local CLI runs inside the mount; agent paths are translated
-back to server paths at the boundary.
+passphrase, host key) happens in a real terminal pane. A script first prints a mark, and what comes
+before it is dropped: a `.bashrc` that prints something must not end up in a file that is read.
+
+### The AI on a server
+
+`workbench/server_place.rs` decides where a chat works (`Works`). A chat of a project on a server never
+works in a folder of this computer instead: while its server is not open, it is refused.
+
+**Claude works on the server itself.** Its CLI runs here, with the account's login, in an empty folder
+per project (`server-chats/`, by which its sessions are kept). Its own shell and file tools are off
+(`--tools`, and `--disallowedTools` on top). In their place it gets ours, with the same names, as an MCP
+server that talks through the CLI's stdin and stdout (`agents::server`); `server_host.rs` in `ui` carries
+them out over the open SSH connection. Nothing is installed on the server and nobody signs in there.
+
+- **Permissions** are decided by the app (`server/access.rs`), not by the CLI, whose rules do not work for
+  tools it does not know. A call runs only if the user agreed to it or a rule covers it. What was allowed
+  on this computer does not count on a server: rules for one are stored with its name before them
+  (`me@box Bash(make:*)`). As root only rules for single commands count (`for_root`).
+- **Commands** (`remote::exec`) are watched by the server: it ends them, with all their children, when our
+  end closes or gives no sign of life for 30 s. We give up after 20 s without an answer. What a command
+  leaves running on purpose (`nohup`) stays when it ends normally, not after Stop.
+- **Files of this computer:** the CLI would read an `@/etc/hosts` in a message here and send it along, also
+  with its file tools off, so `without_mentions` breaks these. Attached files are uploaded to
+  `~/.cache/sennit/attachments`, images go along as pictures. Paths with `pane:` are the files of programs
+  for the pane, the only ones here that the tools reach.
+- The user's own MCP servers and skills still run on this computer; Claude is told so.
+- `CLAUDE.md` files are read on the server and given as instructions.
+
+**Cursor, Codex and the assistant on screen** have no such way in: the folder is mounted with `sshfs` and
+the CLI runs here inside the mount (`remote_ai.rs`); agent paths are translated back to server paths. The
+chat says "Local (sshfs)" then.
+
+### Trash
 
 Deleting in the tree, and undoing a file the agent created, moves it to a trash on the server
 (`remote::trash`, panel in `workbench/remote_trash.rs`): the freedesktop.org layout, in the home
 folder's trash, or in `.Trash-<uid>` at the top of the disk when that is another one. It is always a
 rename, never a copy across disks. Where neither works the answer is `RemoteError::NoTrash`, and
 the tree asks before it deletes for good. The panel lists what came from inside the open folder;
-putting back never overwrites. What the agent itself deletes through the `sshfs` mount does not go
-through the trash.
+putting back never overwrites. What the agent itself deletes does not go through the trash.
 
 ## Extensions
 

@@ -121,9 +121,6 @@ impl Workbench {
         self.panes.shown = true;
         self.panes.area.over = true;
         cx.notify();
-        if self.refuse_remote() {
-            return;
-        }
         if self.panes.running.as_ref().is_some_and(|r| !r.ended()) {
             // It may hold on to its files until it is gone.
             self.stop_pane(cx);
@@ -190,13 +187,15 @@ impl Workbench {
     }
 
     fn start_pane_now(&mut self, spec: Spec, window: &mut Window, cx: &mut Context<Self>) {
-        let folder = self.workspace.clone();
-        let data = data_dir(&data_root(), &spec.name, folder.as_deref());
+        // One on a server is out of its reach: it is told of no project folder then.
+        let folder = self.workspace.clone().filter(|_| self.remote.is_none());
+        let project = self.project().map(PathBuf::from);
+        let data = data_dir(&data_root(), &spec.name, project.as_deref());
         let theme = cx.theme();
         let look = Look::now(theme);
         let mut running = Running {
             title: spec.title.clone(),
-            folder: folder.clone(),
+            folder: self.open_project_dir(),
             project: self.project(),
             program: None,
             ready: false,
@@ -223,7 +222,10 @@ impl Workbench {
             reload: None,
             spec,
         };
-        let cwd = self.agent_cwd();
+        let cwd = match self.remote {
+            Some(_) => self.root.join("scratch"),
+            None => self.agent_cwd(),
+        };
         let tools = match self.panes.tools.entry(running.spec.name.clone()) {
             Entry::Occupied(there) => Some(there.get().clone()),
             Entry::Vacant(none) => {

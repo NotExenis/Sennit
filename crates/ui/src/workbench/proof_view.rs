@@ -346,7 +346,7 @@ pub(super) fn score(t: &Tally) -> (String, String) {
 
 impl Workbench {
     fn proof_folder(&self, chat_id: i64) -> Option<PathBuf> {
-        if self.remote.is_some() {
+        if self.remote.is_some() || self.server_of(Some(chat_id)).is_some() {
             return None;
         }
         self.attempt_dir_for(chat_id)

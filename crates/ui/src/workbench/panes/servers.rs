@@ -1,6 +1,6 @@
 //! The tools of the program in the pane, for the chats that work in the open project: an MCP
 //! server that only its own runs of Claude are told about, each through a file of its own.
-use super::super::{project, Workbench};
+use super::super::Workbench;
 use super::card::LIST_KEY;
 use super::{Panes, Spec};
 use crate::settings;
@@ -47,9 +47,9 @@ struct Case<'a> {
     provider: Provider,
     /// The extension that tells Claude about the pane is there.
     known: bool,
-    /// The open project, and whether it is on a server.
+    /// The open project, and the folder Claude's CLI runs in for it. On a server these differ.
+    project: Option<&'a str>,
     open: Option<&'a Path>,
-    remote: bool,
     /// The project the chat belongs to, and the folder the run works in.
     chat: Option<&'a str>,
     cwd: &'a Path,
@@ -65,15 +65,13 @@ struct Case<'a> {
 impl Case<'_> {
     /// Whether the chat is one for which programs work.
     fn fits(self) -> bool {
-        let Some(open) = self.open.filter(|_| !self.remote) else {
-            return false;
-        };
         self.known
             && self.provider == Provider::Claude
             && !self.attempt
             && !self.assistant
-            && self.chat == Some(project::key(open, None).as_str())
-            && self.cwd == open
+            && self.project.is_some()
+            && self.chat == self.project
+            && self.open == Some(self.cwd)
     }
 
     fn gets_tools(self) -> bool {
@@ -325,11 +323,12 @@ impl Workbench {
     ) -> bool {
         let r = self.panes.running.as_ref();
         let chat = self.db.chat_folder(chat_id).ok().flatten();
+        let (project, open) = (self.project(), self.open_project_dir());
         check(Case {
             provider,
             known: self.ext.panes.known(),
-            open: self.workspace.as_deref(),
-            remote: self.remote.is_some(),
+            project: project.as_deref(),
+            open: open.as_deref(),
             chat: chat.as_deref(),
             cwd,
             attempt: self.attempt_dir_for(chat_id).is_some(),
@@ -546,6 +545,7 @@ mod tests {
             mcp_config: None,
             mcp_own: vec![],
             panes: None,
+            server: None,
             extra_args: vec![],
             images: vec![],
         }
@@ -561,11 +561,12 @@ mod tests {
     #[core::prelude::v1::test]
     fn only_chats_working_in_the_open_project_get_tools() {
         let (a, b) = (Path::new("/work/a"), Path::new("/work/b"));
+        let ssh = "ssh:h:/work/a";
         let yes = Case {
             known: true,
             provider: Provider::Claude,
+            project: Some("/work/a"),
             open: Some(a),
-            remote: false,
             chat: Some("/work/a"),
             cwd: a,
             attempt: false,
@@ -579,9 +580,10 @@ mod tests {
             ("without the extension Panes", Case { known: false, ..yes }, false),
             ("Codex", Case { provider: Provider::Codex, ..yes }, false),
             ("Cursor", Case { provider: Provider::Cursor, ..yes }, false),
-            ("no folder is open", Case { open: None, chat: None, program: None, ..yes }, false),
-            ("a project on a server", Case { remote: true, ..yes }, false),
-            ("its chat", Case { remote: true, chat: Some("ssh:h:/work/a"), ..yes }, false),
+            ("no folder is open", Case { project: None, open: None, chat: None, program: None, ..yes }, false),
+            ("a project on a server", Case { project: Some(ssh), chat: Some(ssh), ..yes }, true),
+            ("a chat of this PC beside it", Case { project: Some(ssh), ..yes }, false),
+            ("its chat in a mount", Case { project: Some(ssh), chat: Some(ssh), cwd: b, ..yes }, false),
             ("a chat of another project", Case { chat: Some("/work/b"), cwd: b, ..yes }, false),
             // Its folder is gone, so it works in the open one.
             ("a chat of a lost project", Case { chat: Some("/work/b"), ..yes }, false),

@@ -158,7 +158,7 @@ impl Denial {
 /// The parts of a command chained with `&&`, `||`, `;` or `|`, with a trailing `2>&1`
 /// dropped. Quoted text is not understood: a part that still holds an operator is later
 /// refused by `command_prefix`.
-fn split_chain(command: &str) -> Vec<String> {
+pub(crate) fn split_chain(command: &str) -> Vec<String> {
     let mut parts = vec![command.replace("2>&1", " ")];
     for sep in ["&&", "||", ";", "|"] {
         parts = parts

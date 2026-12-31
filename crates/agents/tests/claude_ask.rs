@@ -55,6 +55,7 @@ fn request(dir: &Path, ask: bool, extra_args: Vec<String>) -> RunRequest {
         mcp_config: None,
         mcp_own: Vec::new(),
         panes: None,
+        server: None,
         extra_args,
         images: Vec::new(),
     }

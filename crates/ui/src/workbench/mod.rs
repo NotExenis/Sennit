@@ -113,6 +113,7 @@ mod scm_ops;
 mod scm_view;
 mod search;
 mod second_opinion;
+mod server_place;
 pub(crate) use second_opinion::SecondOpinion;
 mod search_preview;
 mod settings_view;
@@ -785,6 +786,8 @@ pub struct Workbench {
     pub(crate) login_host: Option<String>,
     /// The connection to the open remote folder dropped and needs a login.
     pub(crate) remote_lost: bool,
+    /// Servers where the user turned out to be root, as far as looked at.
+    pub(crate) root_on: HashSet<String>,
     pub(crate) rf_open: bool,
     pub(crate) rf_dir: String,
     pub(crate) rf_dirs: Vec<String>,
@@ -1372,6 +1375,7 @@ impl Workbench {
             rf_session: None,
             login_host: None,
             remote_lost: false,
+            root_on: HashSet::new(),
             rf_open: false,
             rf_dir: String::new(),
             rf_dirs: Vec::new(),

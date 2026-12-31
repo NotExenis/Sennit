@@ -21,12 +21,14 @@ pub(crate) enum HostStatus {
 }
 
 /// What to do once a login terminal has connected.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(crate) enum LoginThen {
     /// Fresh Connect: let the user pick a folder.
     OpenDialog,
     /// The open folder lost its connection: carry on where we were.
     Resume,
+    /// A chat of this folder goes on.
+    Folder(std::path::PathBuf),
 }
 
 /// One row of the hosts list.
@@ -261,6 +263,72 @@ impl Workbench {
         .detach();
     }
 
+    /// Opens the folder on a server that the chat on screen belongs to, logging in if needed.
+    pub(crate) fn open_chats_server(
+        &mut self,
+        there: super::server_place::There,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let dir = std::path::PathBuf::from(&there.folder);
+        if let Some(session) = self.remote.clone().filter(|r| r.label() == there.host) {
+            self.open_for_chat(session, dir, window, cx);
+            return;
+        }
+        let target = match Target::parse(&there.host) {
+            Ok(target) => target,
+            Err(e) => {
+                self.editor_notice = e.to_string();
+                cx.notify();
+                return;
+            }
+        };
+        let session = std::sync::Arc::new(remote::Session::new(
+            target,
+            remote::control_dir(&self.root),
+        ));
+        self.editor_notice = format!("Connecting to {}…", there.host);
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let s = session.clone();
+            let res = bridge::run(async move { s.check().await }).await;
+            this.update_in(cx, |this, window, cx| {
+                this.editor_notice.clear();
+                match res {
+                    Ok(Check::Ready) => this.open_for_chat(session, dir, window, cx),
+                    Ok(Check::NeedsTerminal(m)) => {
+                        let then = LoginThen::Folder(dir);
+                        this.begin_login("resume".into(), session, m, then, window, cx)
+                    }
+                    Ok(Check::Unreachable(m)) => {
+                        this.editor_notice = format!("Cannot reach {}: {m}", session.label());
+                    }
+                    Err(e) => this.editor_notice = format!("Could not connect: {e}"),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Opens a folder on a server and keeps the chat on screen.
+    fn open_for_chat(
+        &mut self,
+        session: std::sync::Arc<remote::Session>,
+        dir: std::path::PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let chat = self.current;
+        self.set_remote_workspace(session, dir.clone(), window, cx);
+        if self.workspace.as_ref() == Some(&dir) {
+            if let Some(id) = chat {
+                self.select_chat(id, window, cx);
+            }
+        }
+    }
+
     /// The connection is up: let the user pick the folder to open.
     fn connected(
         &mut self,
@@ -321,7 +389,7 @@ impl Workbench {
                     this.login_host = None;
                     this.close_terminals_for_host(&label);
                     this.editor_notice.clear();
-                    match then {
+                    match then.clone() {
                         LoginThen::OpenDialog => {
                             this.screen = Screen::Hosts;
                             this.connected(key.clone(), session.clone(), window, cx);
@@ -329,6 +397,9 @@ impl Workbench {
                         LoginThen::Resume => {
                             this.remote_lost = false;
                             this.refresh_tree(window, cx);
+                        }
+                        LoginThen::Folder(dir) => {
+                            this.open_for_chat(session.clone(), dir, window, cx)
                         }
                     }
                     false

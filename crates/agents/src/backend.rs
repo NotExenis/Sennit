@@ -2,6 +2,8 @@ use crate::event::{AgentEvent, RunRequest};
 use crate::mcp::McpServer;
 use crate::open_pane::{self, PaneCall};
 use crate::permissions::{Answer, Question};
+use crate::server::Access;
+use std::sync::Arc;
 use tokio::sync::mpsc;
 
 /// A running turn. Dropping it cancels the run and ends the CLI process, with the commands it
@@ -36,7 +38,11 @@ impl Run {
 /// Sends a message into a running turn. The run reports `AgentEvent::InputUsed` when the agent
 /// has read it; a message the agent never read before `Done` was not used at all.
 #[derive(Clone, Debug)]
-pub struct RunInput(pub(crate) mpsc::UnboundedSender<Input>);
+pub struct RunInput {
+    pub(crate) lines: mpsc::UnboundedSender<Input>,
+    /// What the agent may do, when it works on a server.
+    pub(crate) access: Option<Arc<Access>>,
+}
 
 /// What goes to a running CLI.
 #[derive(Clone, Debug)]
@@ -49,26 +55,32 @@ pub(crate) enum Input {
 impl RunInput {
     /// Queues `text` for the running CLI. Never blocks; false once the run no longer takes input.
     pub fn send(&self, text: &str) -> bool {
-        self.0.send(Input::Message(text.to_owned())).is_ok()
+        self.lines.send(Input::Message(text.to_owned())).is_ok()
     }
 
     /// Answers a question the run asked (`AgentEvent::Asks`). False once the run is over.
     pub fn answer(&self, question: &Question, answer: &Answer) -> bool {
-        let line = crate::permissions::answer_line(question, answer);
-        self.0.send(Input::Answer(line)).is_ok()
+        let mut answer = answer.clone();
+        if let (Some(access), Answer::Allow { rules }) = (&self.access, &mut answer) {
+            // Before the call comes. For the CLI's own tools only the rules concern it.
+            *rules = access.add_rules(rules);
+            access.agreed(question);
+        }
+        let line = crate::permissions::answer_line(question, &answer);
+        self.lines.send(Input::Answer(line)).is_ok()
     }
 
     /// Gives the agent more MCP servers while it waits with `call`. `AgentEvent::ServersGiven`
     /// tells when it has their tools.
     pub fn give_servers(&self, call: &PaneCall, servers: &[McpServer]) -> bool {
         let line = open_pane::give_line(call, servers);
-        self.0.send(Input::Answer(line)).is_ok()
+        self.lines.send(Input::Answer(line)).is_ok()
     }
 
     /// Tells the agent what came of its call to open a program.
     pub fn answer_pane(&self, call: &PaneCall, result: Result<&str, &str>) -> bool {
         let line = open_pane::answer_line(call, result);
-        self.0.send(Input::Answer(line)).is_ok()
+        self.lines.send(Input::Answer(line)).is_ok()
     }
 }
 

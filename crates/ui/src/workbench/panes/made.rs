@@ -5,7 +5,7 @@ use ::panes::{Manifest, Saved, Source};
 use std::path::{Path, PathBuf};
 
 /// The file with Claude's code.
-const MAIN: &str = "main.py";
+pub(super) const MAIN: &str = "main.py";
 const MAX_CODE: usize = 200_000;
 
 fn root() -> PathBuf {

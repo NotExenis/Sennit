@@ -7,10 +7,12 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tokio::process::Command;
 
+mod exec;
 mod files;
 mod mount;
 mod options;
 mod trash;
+pub use exec::{End, Facts, Job, Output};
 pub use files::{FileStamp, RemoteEntry, RemoteError, SearchHit, SearchOptions, Session};
 
 /// Keeps `ssh` from flashing a console window on Windows (no effect elsewhere).

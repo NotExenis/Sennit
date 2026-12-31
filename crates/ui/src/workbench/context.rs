@@ -130,7 +130,7 @@ impl Workbench {
         let int = |n: u64| i64::try_from(n).unwrap_or(i64::MAX);
         let (chat, account) = (self.current?, self.selected?);
         let running = self.run_here();
-        let cwd = running.map_or_else(|| self.shown_chat_dir(), |r| r.cwd.clone());
+        let cwd = running.map_or_else(|| self.shown_session_dir(), |r| r.cwd.clone());
         let account = running.map_or(account, |r| r.account.id);
         if running.is_none() && !continues_on(&self.messages, account) {
             return None;

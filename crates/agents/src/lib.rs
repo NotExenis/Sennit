@@ -14,6 +14,7 @@ pub mod options;
 mod permissions;
 pub mod pilot;
 mod process;
+pub mod server;
 pub mod transcript;
 mod usage;
 

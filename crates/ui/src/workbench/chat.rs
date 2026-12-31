@@ -3,6 +3,7 @@ use super::choices::ChoiceForm;
 use super::context::Spent;
 use super::notify::News;
 use super::panes::servers::is_pane_rule;
+use super::server_place::Works;
 use super::tool_card::answer_at;
 use super::{ActiveRun, ChangeRow, Queued, Status, ToolCard, Workbench};
 use crate::bridge;
@@ -130,14 +131,42 @@ impl Workbench {
     /// Adds a file or folder to the next message. The agent is told its path and reads it
     /// itself, so nothing is copied into the chat history.
     pub(crate) fn attach_path(&mut self, path: &std::path::Path, cx: &mut Context<Self>) {
+        // While a folder on a server is open, a file of this computer keeps its whole path.
+        let open = self.workspace.as_deref().filter(|_| self.remote.is_none());
         let shown = self
             .chat_home
             .as_deref()
-            .or(self.workspace.as_deref())
+            .or(open)
             .and_then(|w| path.strip_prefix(w).ok())
             .unwrap_or(path)
             .to_string_lossy()
             .replace('\\', "/");
+        self.attach_name(shown, cx);
+    }
+
+    /// Adds a file from the file tree, which is on the server while one of its folders is open.
+    pub(crate) fn attach_from_tree(&mut self, path: &std::path::Path, cx: &mut Context<Self>) {
+        if self.remote.is_none() {
+            self.attach_path(path, cx);
+            return;
+        }
+        let host = self.remote.as_ref().map(|r| r.label());
+        let there = self.server_of(self.current);
+        let there = there.filter(|t| Some(&t.host) == host.as_ref());
+        let inside = there.and_then(|t| {
+            let inside = path.strip_prefix(&t.folder).ok()?;
+            Some(remote::posix_path(inside))
+        });
+        match inside {
+            Some(name) => self.attach_name(name, cx),
+            None => {
+                self.notice = "That file is not in the folder this chat works in.".into();
+                cx.notify();
+            }
+        }
+    }
+
+    fn attach_name(&mut self, shown: String, cx: &mut Context<Self>) {
         if shown.is_empty() || self.attachments.contains(&shown) {
             return;
         }
@@ -366,14 +395,38 @@ impl Workbench {
             choice: self.choice_for(Some(chat_id), account.provider),
             allow_edits: self.allow_edits,
             mode: self.mode_of(Some(chat_id)),
-            rules: self.standing_rules(account.id, self.mode_of(Some(chat_id))),
+            rules: self.standing_rules(
+                account.id,
+                self.mode_of(Some(chat_id)),
+                self.on_server(Some(chat_id), account.provider).as_deref(),
+            ),
             computer: self.computer_on(chat_id, account.provider),
         }
     }
 
-    /// What this account's agent may do without asking, in every turn in `mode`.
-    fn standing_rules(&self, account_id: i64, mode: agents::Mode) -> Vec<String> {
-        let mut rules = self.settings.allowed_tools.clone();
+    /// What this account's agent may do without asking, in every turn in `mode`. On a server, what
+    /// was allowed for commands and files of this computer does not count.
+    fn standing_rules(
+        &self,
+        account_id: i64,
+        mode: agents::Mode,
+        server: Option<&str>,
+    ) -> Vec<String> {
+        let mut rules = self.rules_here(account_id, mode);
+        if server.is_some() {
+            rules.retain(|r| !agents::server::is_for_server(r));
+            let there = self.settings.tools_for(server);
+            rules.extend(
+                there
+                    .filter(|r| !mode.only_reads() || agents::is_reading_rule(r))
+                    .map(str::to_owned),
+            );
+        }
+        rules
+    }
+
+    fn rules_here(&self, account_id: i64, mode: agents::Mode) -> Vec<String> {
+        let mut rules: Vec<String> = self.settings.tools_for(None).map(str::to_owned).collect();
         if mode.only_reads() {
             rules.retain(|r| agents::is_reading_rule(r));
             if self.settings.commands_free(account_id) {
@@ -519,7 +572,10 @@ impl Workbench {
             Some(r) if r.status != Status::Ready => {
                 Err(format!("“{}” is not signed in.", r.account.name))
             }
-            Some(r) => match self.skill_problem(&text, &r.account) {
+            Some(r) => match self
+                .skill_problem(&text, &r.account)
+                .or_else(|| self.place_problem(chat, &r.account, files))
+            {
                 Some(msg) => Err(msg),
                 None => Ok(r.account.clone()),
             },
@@ -593,6 +649,26 @@ impl Workbench {
         true
     }
 
+    /// Why the chat cannot go on where it works, or not with these files.
+    fn place_problem(
+        &self,
+        chat: Option<i64>,
+        account: &Account,
+        files: &[String],
+    ) -> Option<String> {
+        match self.where_works(chat, account.provider) {
+            Works::Not(why) => Some(why),
+            Works::Server(_) => {
+                let folder = files.iter().find(|f| std::path::Path::new(f).is_dir());
+                let folder = folder.filter(|f| std::path::Path::new(f).is_absolute())?;
+                Some(format!(
+                    "“{folder}” is a folder on this PC. In a chat on a server only single files of this PC can be attached."
+                ))
+            }
+            _ => None,
+        }
+    }
+
     /// Re-runs the last, unanswered user message on another ready account.
     pub(crate) fn retry_on(
         &mut self,
@@ -615,7 +691,10 @@ impl Workbench {
             return;
         };
         let account = row.account.clone();
-        if let Some(msg) = self.skill_problem(&text, &account) {
+        let problem = self
+            .skill_problem(&text, &account)
+            .or_else(|| self.place_problem(Some(chat_id), &account, &[]));
+        if let Some(msg) = problem {
             self.notice = msg;
             cx.notify();
             return;
@@ -665,20 +744,24 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // On a remote folder the CLI works inside an sshfs mount of it.
         // An attempt's chat works in its own copy of the project, a chat of another project
         // than the open one in that project's folder.
-        let own_dir = self
-            .attempt_dir_for(chat_id)
-            .or_else(|| self.other_folder_of(chat_id));
-        if self.remote.is_some() && self.current_mount().is_none() && own_dir.is_none() {
-            self.mount_then(chat_id, text, account, prior, window, cx);
-            return;
-        }
+        let (cwd, place) = match self.where_works(Some(chat_id), account.provider) {
+            Works::Here(dir) => (dir, None),
+            Works::Server(place) => (place.cwd.clone(), Some(place)),
+            Works::Unmounted => {
+                self.mount_then(chat_id, text, account, prior, window, cx);
+                return;
+            }
+            Works::Not(why) => {
+                self.chat_notice(chat_id, why);
+                cx.notify();
+                return;
+            }
+        };
         // Resume the CLI session only if this account gave the last reply, so no
         // turns from another account are missing. Otherwise replay a condensed
         // transcript of our own history into a fresh session.
-        let cwd = own_dir.unwrap_or_else(|| self.agent_cwd());
         let assistant = self.assistant.chat == Some(chat_id);
         let approved = self.grants.contains_key(&chat_id);
         // The assistant's quick helper answers without leaving a session, so an older one of the
@@ -692,15 +775,17 @@ impl Workbench {
             None
         };
         // Claude and Codex are shown attached images directly; Cursor reads them itself.
-        let images = if account.provider == Provider::Cursor {
-            Vec::new()
+        let (images, uploads, text) = if place.is_some() {
+            files_for_server(text)
+        } else if account.provider == Provider::Cursor {
+            (Vec::new(), Vec::new(), text)
         } else {
-            attached_images(&text, &cwd)
-        };
-        let text = if images.is_empty() {
-            text
-        } else {
-            without_attached_images(&text)
+            let images = attached_images(&text, &cwd);
+            let text = match images.is_empty() {
+                true => text,
+                false => without_attached_images(&text),
+            };
+            (images, Vec::new(), text)
         };
         let text = super::file_versions::tell_agent(text, &prior);
         let text = self.how_to_summarize(chat_id, text);
@@ -740,7 +825,8 @@ impl Workbench {
         } else {
             self.mode_of(Some(chat_id))
         };
-        let mut allowed_tools = self.standing_rules(account.id, mode);
+        let host = place.as_ref().map(|p| p.there.host.as_str());
+        let mut allowed_tools = self.standing_rules(account.id, mode, host);
         allowed_tools.extend(grants.rules);
         let computer = self
             .computer_on(chat_id, provider)
@@ -783,6 +869,7 @@ impl Workbench {
                 .flatten(),
             mcp_own: computer.into_iter().collect(),
             panes: None,
+            server: None,
             model: choice.model,
             effort: choice.effort,
             extra_args: self.chat_args(chat_id, provider),
@@ -801,6 +888,8 @@ impl Workbench {
             self.todos.remove(&chat_id);
         }
         let setup = self.run_setup(chat_id, &account);
+        let pane_folders = crate::server_host::PaneFolders::default();
+        let panes = pane_folders.clone();
 
         let task = cx.spawn_in(window, async move |this, cx| {
             if let Some(look) = look {
@@ -815,6 +904,16 @@ impl Workbench {
             let _pane_tools = Self::add_pane_tools(&this, chat_id, provider, &mut req, cx).await;
             if req.ask {
                 Self::offer_panes(&this, chat_id, provider, &mut req, cx).await;
+            }
+            if let Some(place) = &place {
+                let ready = Self::reach_server(&this, place, uploads, panes, &mut req, cx).await;
+                if let Err(why) = ready {
+                    this.update_in(cx, |this, window, cx| {
+                        this.on_agent_event(chat_id, AgentEvent::Error(why), window, cx)
+                    })
+                    .ok();
+                    return;
+                }
             }
             // Not on this thread: starting a program can take a while on some systems, and the
             // message just sent would not be drawn until it is done.
@@ -883,7 +982,7 @@ impl Workbench {
                 question_since: None,
                 forms: Default::default(),
                 said_no: Vec::new(),
-                panes: Default::default(),
+                panes: super::panes::by_claude::Openings::new(pane_folders),
                 input: None,
                 context_tokens: None,
                 window: None,
@@ -918,6 +1017,25 @@ impl Workbench {
             .iter()
             .flat_map(|d| lasting_rules_for(choice, d))
             .collect();
+        let provider = self.accounts.iter().find(|r| r.account.id == account_id);
+        let provider = provider.map_or(Provider::Claude, |r| r.account.provider);
+        if let Some(host) = self.on_server(Some(chat_id), provider) {
+            let everything = choice == Approval::Everything;
+            if everything {
+                let edits = self.allow_edits || calls.iter().any(|d| d.is_edit());
+                rules.extend(calls.iter().filter_map(|d| d.everything_rule()));
+                rules.extend(agents::free_tools(edits));
+            }
+            // As root it counts for this reply only.
+            if !(everything && self.is_root_on(&host)) {
+                for rule in rules.iter().filter(|r| !is_pane_rule(r)) {
+                    let _ = self.settings.add_tool(&format!("{host} {rule}"));
+                }
+            }
+            self.keep_pane_rules(chat_id, &rules);
+            self.apply_settings(window, cx);
+            return rules;
+        }
         if choice == Approval::Everything {
             self.settings.set(&self.db, "agent_allow_all", "on");
             self.settings.allow_commands_for(&self.db, account_id);
@@ -1247,6 +1365,7 @@ impl Workbench {
             super::tool_card::stop_thinking(&mut run.tools);
         }
         let mut news = None;
+        let mut lost = false;
         match ev {
             AgentEvent::Started { session_id } => {
                 run.session_id = Some(session_id);
@@ -1346,6 +1465,9 @@ impl Workbench {
                 change,
                 output,
             } => {
+                if is_error && output.starts_with(agents::server::LOST) {
+                    lost = true;
+                }
                 if let Some(t) = run.tools.iter_mut().find(|t| t.id == id) {
                     let diff = change.as_ref().map_or(&[][..], |c| &c.diff);
                     t.finish(!is_error, mount_text(&mount_pair, &output), diff);
@@ -1531,6 +1653,9 @@ impl Workbench {
             }
         }
         // Last, when it is known whether a queued message went out.
+        if let Some(there) = lost.then(|| self.server_of(Some(chat_id))).flatten() {
+            self.lost_server(&there.host);
+        }
         if let Some(news) = news {
             self.notify_away(chat_id, news, window, cx);
         }
@@ -1631,7 +1756,14 @@ impl Workbench {
             cx.notify();
             return;
         }
-        let remote = self.remote.clone();
+        let remote = match self.files_of(chat_id) {
+            Ok(remote) => remote,
+            Err(why) => {
+                self.editor_notice = why;
+                cx.notify();
+                return;
+            }
+        };
         let undone = h.clone();
         cx.spawn_in(window, async move |this, cx| {
             let p = path.clone();
@@ -1729,7 +1861,14 @@ impl Workbench {
             None
         };
         let created = row.created;
-        let remote = self.remote.clone();
+        let remote = match self.files_of(chat_id) {
+            Ok(remote) => remote,
+            Err(why) => {
+                self.editor_notice = why;
+                cx.notify();
+                return;
+            }
+        };
         cx.spawn_in(window, async move |this, cx| {
             let p = path.clone();
             let res = bridge::run(async move {
@@ -1949,6 +2088,29 @@ pub(crate) fn attached_images(text: &str, base: &std::path::Path) -> Vec<PathBuf
         .collect()
 }
 
+/// Sorts what is attached to a message for a server. Files of this computer have their whole path:
+/// images are given to the CLI, others are uploaded. The server's own the agent reads itself.
+fn files_for_server(text: String) -> (Vec<PathBuf>, Vec<PathBuf>, String) {
+    let here = |f: &&str| std::path::Path::new(f).is_absolute();
+    let files = attached_files(&text);
+    let (images, others): (Vec<PathBuf>, _) = files
+        .iter()
+        .filter(|f| here(f))
+        .map(PathBuf::from)
+        .partition(|p| agents::images::is_image(p));
+    if images.is_empty() {
+        return (images, others, text);
+    }
+    let left: Vec<String> = files
+        .iter()
+        .filter(|f| !(here(f) && agents::images::is_image(std::path::Path::new(f))))
+        .map(|f| f.to_string())
+        .collect();
+    let body = text.rfind(ATTACHED_NOTE).map_or(&*text, |at| &text[..at]);
+    let text = with_attachments(body, &left);
+    (images, others, text)
+}
+
 /// The message with its attached images left out of the closing note, for a CLI that is
 /// given the images themselves (so it does not try to open the files as well).
 pub(crate) fn without_attached_images(text: &str) -> String {
@@ -2044,7 +2206,24 @@ pub(crate) fn always_label(calls: &[agents::Denial]) -> &'static str {
 }
 
 /// What the bar says about a call the agent waits with.
-pub(crate) fn question_title(call: &agents::Denial, account: &str, first_command: bool) -> String {
+pub(crate) fn question_title(
+    call: &agents::Denial,
+    account: &str,
+    first_command: bool,
+    server: Option<&str>,
+) -> String {
+    let there = server.filter(|_| agents::server::is_for_server(&call.tool));
+    if let Some(on) = there {
+        return if call.is_removal() {
+            format!("Claude wants to delete something on {on}. Allow it?")
+        } else if call.is_shell() {
+            format!("Claude wants to run this on {on}. Allow it?")
+        } else if call.is_edit() {
+            format!("Claude wants to change this file on {on}. Allow it?")
+        } else {
+            format!("Claude wants to use {} on {on}. Allow it?", call.tool)
+        };
+    }
     if call.is_removal() {
         "Claude wants to delete something. Allow it?".into()
     } else if first_command && call.is_shell() {
@@ -2194,13 +2373,46 @@ mod tests {
     }
 
     #[core::prelude::v1::test]
+    fn a_server_gets_only_files_of_this_computer_from_us() {
+        let here = |n: &str| std::env::temp_dir().join(n).to_string_lossy().into_owned();
+        let (photo, notes) = (here("a.png"), here("notes.txt"));
+        let all = [
+            photo.clone(),
+            notes.clone(),
+            "src/b.png".into(),
+            "c.rs".into(),
+        ];
+        let (images, uploads, text) = files_for_server(with_attachments("Look", &all));
+        assert_eq!(images, [PathBuf::from(photo)]);
+        assert_eq!(uploads, [PathBuf::from(&notes)]);
+        let left = [notes, "src/b.png".into(), "c.rs".into()];
+        assert_eq!(text, with_attachments("Look", &left));
+        assert_eq!(files_for_server("Hi".into()).2, "Hi");
+    }
+
+    #[core::prelude::v1::test]
+    fn a_question_says_on_which_server() {
+        let call = |tool: &str, detail: &str| agents::Denial {
+            tool: tool.into(),
+            detail: detail.into(),
+            tool_use_id: String::new(),
+        };
+        let title = |c| question_title(&c, "Work", false, Some("me@box"));
+        assert!(title(call("Bash", "make")).contains("on me@box"));
+        assert!(title(call("Bash", "rm x")).contains("delete something on me@box"));
+        assert!(title(call("Edit", "a")).contains("on me@box"));
+        // Runs here.
+        assert!(!title(call("WebFetch", "https://x")).contains("me@box"));
+    }
+
+    #[core::prelude::v1::test]
     fn a_question_says_what_kind_of_call_waits() {
         let call = |tool: &str, detail: &str| agents::Denial {
             tool: tool.into(),
             detail: detail.into(),
             tool_use_id: String::new(),
         };
-        let title = |c: &agents::Denial, first| question_title(c, "Work", first);
+        let title = |c: &agents::Denial, first| question_title(c, "Work", first, None);
         assert!(title(&call("Bash", "make && rm a"), true).contains("delete"));
         assert!(title(&call("Bash", "make"), true).contains("“Work”"));
         assert!(title(&call("Write", "/a"), true).contains("change this file"));

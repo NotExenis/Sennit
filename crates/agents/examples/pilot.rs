@@ -35,6 +35,7 @@ async fn main() {
                 mcp_config: None,
                 mcp_own: Vec::new(),
                 panes: None,
+                server: None,
                 extra_args: Vec::new(),
                 images: Vec::new(),
             },

@@ -19,7 +19,8 @@ use gpui_kit::component::button::*;
 use gpui_kit::component::*;
 use gpui_kit::*;
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::PoisonError;
 use std::time::Duration;
 use store::Provider;
 
@@ -52,6 +53,8 @@ impl Wish {
 pub(crate) struct Openings {
     /// The names of the programs it was told about.
     offered: Vec<String>,
+    /// The folders of those it wrote, for a chat on a server: its tools reach only these here.
+    folders: crate::server_host::PaneFolders,
     /// The names of all servers Claude knows, which no program may take.
     servers: Vec<String>,
     /// What Claude wrote and the user answered, with the name it got.
@@ -70,6 +73,19 @@ pub(crate) struct Openings {
 }
 
 impl Openings {
+    pub(crate) fn new(folders: crate::server_host::PaneFolders) -> Self {
+        Self {
+            folders,
+            ..Self::default()
+        }
+    }
+
+    /// Lets the tools of a chat on a server change the files of these programs.
+    fn give_files(&self, programs: impl IntoIterator<Item = (String, PathBuf)>) {
+        let mut all = self.folders.lock().unwrap_or_else(PoisonError::into_inner);
+        all.extend(programs);
+    }
+
     /// A question needs no answer any more.
     pub(crate) fn forget(&mut self, question: &str) {
         self.looking.retain(|id| id != question);
@@ -87,7 +103,12 @@ enum State {
 
 /// The programs that can be offered. A server that is there already must not be taken for one of
 /// ours: Claude goes by the names. `None`: not even our own server can be there.
-fn offered(list: &[Saved], servers: &[String], project: Option<&str>) -> Option<Vec<PaneProgram>> {
+fn offered(
+    list: &[Saved],
+    servers: &[String],
+    project: Option<&str>,
+    on_server: bool,
+) -> Option<Vec<PaneProgram>> {
     if taken(servers, PANES_SERVER) {
         return None;
     }
@@ -99,9 +120,18 @@ fn offered(list: &[Saved], servers: &[String], project: Option<&str>) -> Option<
         .map(|s| PaneProgram {
             name: s.name.clone(),
             title: s.title.clone(),
-            code: made::folder(s).map(made::main_file),
+            code: made::folder(s).map(|f| code_path(&s.name, f, on_server)),
         });
     Some(programs.collect())
+}
+
+/// The path Claude uses for the code of a program it wrote.
+fn code_path(name: &str, folder: &Path, on_server: bool) -> String {
+    if on_server {
+        format!("{}{name}/{}", agents::server::PANE_PATH, made::MAIN)
+    } else {
+        made::main_file(folder)
+    }
 }
 
 fn taken(servers: &[String], name: &str) -> bool {
@@ -146,12 +176,15 @@ impl Workbench {
         let Some((list, mut servers, project, extensions)) = found.ok().flatten() else {
             return;
         };
+        let on_server = this
+            .update(cx, |this, _| this.on_server(Some(chat_id), provider))
+            .is_ok_and(|s| s.is_some());
         let args = req.extra_args.clone();
         servers.extend(
             cx.background_spawn(async move { other_servers(&cwd, &args) })
                 .await,
         );
-        let programs = offered(&list, &servers, project.as_deref());
+        let programs = offered(&list, &servers, project.as_deref(), on_server);
         req.panes = programs.and_then(|p| extensions.offer(p));
         let Some(offer) = &req.panes else {
             return;
@@ -161,11 +194,21 @@ impl Workbench {
         let agreed = list
             .iter()
             .filter(|s| s.approved.is_some() && names.contains(&s.name));
-        req.allowed_tools
-            .extend(agreed.filter_map(made::folder).flat_map(made::file_rules));
+        let agreed: Vec<_> = agreed
+            .filter_map(|s| Some((s.name.clone(), made::folder(s)?.to_path_buf())))
+            .collect();
+        if !on_server {
+            let rules = agreed
+                .iter()
+                .flat_map(|(_, folder)| made::file_rules(folder));
+            req.allowed_tools.extend(rules);
+        }
         this.update(cx, |this, _| {
             if let Some(run) = this.runs.get_mut(&chat_id) {
                 run.panes.offered = names;
+                if on_server {
+                    run.panes.give_files(agreed);
+                }
                 run.panes.servers = servers;
             }
         })
@@ -301,6 +344,7 @@ impl Workbench {
         name: String,
         agreed: Result<Vec<String>, String>,
     ) -> bool {
+        let on_server = self.works_on_server(chat_id);
         let mut rules = agreed.as_ref().map_or_else(
             |_| Vec::new(),
             |command| self.pane_rules_of(&name, command.clone()),
@@ -310,13 +354,15 @@ impl Workbench {
             _ => None,
         };
         if new.is_some() && agreed.is_ok() {
-            let program = self.panes.programs.find(&name);
-            rules.extend(
-                program
-                    .and_then(made::folder)
-                    .into_iter()
-                    .flat_map(made::file_rules),
-            );
+            let folder = self.panes.programs.find(&name).and_then(made::folder);
+            if on_server {
+                let folder = folder.map(|f| (name.clone(), f.to_path_buf()));
+                if let Some(run) = self.runs.get(&chat_id) {
+                    run.panes.give_files(folder);
+                }
+            } else {
+                rules.extend(folder.into_iter().flat_map(made::file_rules));
+            }
         }
         let Some(run) = self.runs.get_mut(&chat_id) else {
             return false;
@@ -522,6 +568,12 @@ impl Workbench {
         self.answer_opening(chat_id, &call, Ok(&text));
     }
 
+    /// Whether the run in this chat works on a server.
+    fn works_on_server(&self, chat_id: i64) -> bool {
+        let run = self.runs.get(&chat_id);
+        run.is_some_and(|r| self.on_server(Some(chat_id), r.account.provider).is_some())
+    }
+
     fn answer_opening(&self, chat_id: i64, call: &PaneCall, result: Result<&str, &str>) {
         let run = self.runs.get(&chat_id);
         let Some(input) = run.and_then(|r| r.input.as_ref()) else {
@@ -532,12 +584,12 @@ impl Workbench {
             input.answer_pane(call, result);
             return;
         };
+        let code = code_path(&call.name, folder, self.works_on_server(chat_id));
         // Also when it did not start: then it is there to be fixed.
         let more = |text: &str| {
             format!(
                 "{text}\nIts name is {}. You wrote its code: {}. A program that uses `st` loads changes of that file by itself; for others call `open` with this name and `restart`.",
-                call.name,
-                made::main_file(folder)
+                call.name, code
             )
         };
         let result = result.map(more).map_err(more);
@@ -697,7 +749,7 @@ mod tests {
         let list = [program("lab"), program("tutor")];
         let names = |servers: &[&str]| {
             let servers: Vec<_> = servers.iter().map(|s| s.to_string()).collect();
-            let got = offered(&list, &servers, Some("here"))?
+            let got = offered(&list, &servers, Some("here"), false)?
                 .into_iter()
                 .map(|p| p.name);
             Some(got.collect::<Vec<_>>())
@@ -711,7 +763,7 @@ mod tests {
         let mut written = program("cases");
         written.project = Some("here".into());
         let there = |project| {
-            offered(std::slice::from_ref(&written), &[], project)
+            offered(std::slice::from_ref(&written), &[], project, false)
                 .unwrap()
                 .len()
         };

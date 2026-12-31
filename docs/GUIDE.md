@@ -248,9 +248,26 @@ debugging...) installed into each account's own config, plus import from a folde
 ### Remote work over SSH
 
 Browse and edit files on a server, search it, open a terminal in
-it, and let the AI work on remote folders (via `sshfs`). Deleted files go to a trash
+it, and let the AI work there. Deleted files go to a trash
 on the server and can be put back. Uses your system `ssh`, keys and `~/.ssh/config`; the app
 never sees passwords or keys.
+
+**Claude works on the server itself.** Open a folder on a server and the chat says `SSH: you@server`: its
+commands run there and it reads and changes the files there, as if you typed them in the terminal. You
+install nothing on the server and do not sign in to Claude there; your login stays on this PC.
+
+- It asks before it runs something, and says on which server. "Always allow" and "Allow everything" count
+  for that one server, not for your PC or other servers (Settings lists them with the server's name).
+- Signed in as **root**, the chat says so in red. Then it asks before each change, and "Allow everything" lasts
+  for one reply only.
+- **Stop** ends the command on the server too. If the connection is lost, the server ends it within half a
+  minute, nothing runs on your PC instead, and the chat has a **Reconnect** button.
+- A chat of a server only goes on while that server is open. **Open folder** in the chat brings it back.
+- Files you attach from your PC are copied to `~/.cache/sennit/attachments` on the server and stay there.
+- Web access, your MCP servers and programs for the pane still run on your PC.
+
+Cursor, OpenAI and the assistant on screen cannot do this. They run on your PC, in a mount of the server's
+folder (needs `sshfs`), and so do their commands: the chat says `Local (sshfs)`.
 
 ### Your own look
 
@@ -362,7 +379,8 @@ Not available in the Flatpak version. Used in the real app on Windows only so fa
 | OpenAI Codex CLI (ChatGPT sign-in) | yes | OpenAI calls native Windows experimental | yes |
 | Panes (your own programs) | yes (tried by hand) | yes (tried by hand) | tests pass; **not yet used by hand** |
 | SSH remote (files, search, terminal) | yes | yes, **key/agent logins only** (OpenSSH for Windows cannot share a connection) | yes |
-| AI on remote folders (`sshfs`) | yes | no | needs macFUSE (untested) |
+| Claude on a server (SSH) | yes (tried by hand) | should work, untested | should work, untested |
+| Cursor and OpenAI on remote folders (`sshfs`) | yes | no | needs macFUSE (untested) |
 
 Sennit is developed on Linux. If you use it on Windows or macOS, bug reports with details are very welcome.
 
@@ -433,7 +451,7 @@ Optional: the OpenSSH client (Windows feature) for remote work.
 **macOS**: Xcode command line tools (Metal is used for rendering) and CMake.
 
 Optional runtime tools: the `claude` CLI, `cursor-agent`, `codex` (`npm install -g @openai/codex`), `git` (skill and extension import),
-`ssh`, and `sshfs` (AI on remote folders; Linux/macOS). For speech on Linux: `pw-record`, `parecord` or
+`ssh`, and `sshfs` (Cursor and OpenAI on remote folders; Linux/macOS). For speech on Linux: `pw-record`, `parecord` or
 `arecord` (microphone).
 
 ## Layout

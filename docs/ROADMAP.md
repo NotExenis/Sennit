@@ -21,7 +21,9 @@ Working notes on where the project is going. Not a promise.
   its own pointer there; waiting until the screen is still on X11, macOS and Windows (a fixed time now); keeping the bubble out of Claude's screenshots (macOS and Windows can).
 - Extensions (on hold), next steps: language servers, state between calls, a gallery with signatures.
   Snippets: a menu for choices.
-- Remote (later): agent shell commands on the server.
+- Remote (later): Cursor and OpenAI on the server itself, as Claude does. Their CLIs run here in an `sshfs` mount.
+- Claude on a server: commands in the background end with the reply. Changes made by commands are not listed, only those
+  made with its edit tools. Servers without `/proc` (macOS, BSD) may keep a child that left its session after Stop.
 - Panes: use them by hand on Linux (X11, Wayland, AppImage) and macOS. Next steps: a pane in a window of its own, several panes per program,
   tools for Cursor and OpenAI, charts drawn by Sennit, a helper for Rust.
 

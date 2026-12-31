@@ -154,7 +154,8 @@ impl Workbench {
 
     /// The folder `@` lists. A server's folders are too slow to go through.
     fn listed_root(&self) -> Option<PathBuf> {
-        let open = || self.workspace.clone().filter(|_| self.remote.is_none());
+        let here = self.remote.is_none() && self.server_of(self.current).is_none();
+        let open = || self.workspace.clone().filter(|_| here);
         self.chat_home.clone().or_else(open)
     }
 

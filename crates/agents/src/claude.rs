@@ -6,11 +6,13 @@ mod subagents;
 use crate::backend::{AgentBackend, Run};
 use crate::event::{AgentEvent, FileChange, Hunk, RunRequest, Tokens, Usage};
 use crate::mode::Mode;
-use crate::process::spawn_cli_steerable;
+use crate::process::{spawn_cli_on_server, spawn_cli_steerable};
+use crate::server::{self, without_mentions, Access, Handler};
 use crate::usage::{ModelWeek, UsageReport};
 use serde_json::Value;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use tokio::process::Command;
 
 #[derive(Debug, thiserror::Error)]
@@ -319,7 +321,19 @@ fn own_args(mode: Mode, extra: Vec<&str>) -> Vec<&str> {
 pub struct ClaudeBackend;
 
 impl AgentBackend for ClaudeBackend {
-    fn start(&self, req: RunRequest) -> std::io::Result<Run> {
+    fn start(&self, mut req: RunRequest) -> std::io::Result<Run> {
+        let place = req.server.take();
+        if place.is_some() && !CAN_ASK.load(Ordering::Relaxed) {
+            return Err(std::io::Error::other(
+                "this version of Claude Code cannot work on a server. Update it (`claude update`), \
+                 then try again",
+            ));
+        }
+        // From all rules, before those for the server go.
+        let access = place
+            .as_ref()
+            .map(|p| Arc::new(Access::new(&p.folder, &req)));
+        let server_args = place.as_ref().map(|_| server::args(&mut req));
         let mut cmd = command(&req.config_dir);
         cmd.args([
             "-p",
@@ -331,7 +345,7 @@ impl AgentBackend for ClaudeBackend {
         let (appended, extra) = crate::options::split_appended(&req.extra_args);
         let extra = own_args(req.mode, extra);
         let own_mode = extra.iter().any(|a| a.starts_with("--permission-mode="));
-        if req.mode.only_reads() {
+        if req.mode.only_reads() || place.is_some() {
             // Said outright: the account's own settings can have another one.
             cmd.args(["--permission-mode", "default"]);
         } else if req.allow_edits && !own_mode {
@@ -341,11 +355,14 @@ impl AgentBackend for ClaudeBackend {
             cmd.args(["--resume", id]);
         }
         cmd.args(model_args(&req));
-        let asks = asks(&req, &extra);
+        let asks = asks(&req, &extra) || place.is_some();
         let panes = req.panes.as_ref().filter(|_| asks);
         let mut instructions = req.instructions.clone();
         if let Some(offer) = panes {
             instructions = format!("{}\n\n{instructions}", crate::open_pane::guidance(offer));
+        }
+        if let Some(place) = &place {
+            instructions = format!("{}\n\n{instructions}", server::guidance(place));
         }
         // `=` form: text that starts with a dash is still taken as the value.
         cmd.arg(format!(
@@ -356,7 +373,14 @@ impl AgentBackend for ClaudeBackend {
         cmd.args(&extra);
         // Removals are always asked about, even when every other command is allowed.
         let mut denied = crate::permissions::removal_rules_except(&req.approved_removals);
-        if asks {
+        if let Some(args) = server_args {
+            cmd.arg("--permission-prompt-tool=stdio").args(args);
+            denied = server::denied().collect();
+            denied.extend(["EnterPlanMode", "ExitPlanMode"].map(str::to_owned));
+            // It would be kept here, in files Claude cannot reach.
+            cmd.env("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1");
+            cmd.env("MAX_MCP_OUTPUT_TOKENS", "60000");
+        } else if asks {
             let rules = serde_json::json!({ "permissions": { "ask": denied } });
             cmd.arg("--permission-prompt-tool=stdio");
             cmd.arg(format!("--settings={rules}"));
@@ -365,7 +389,7 @@ impl AgentBackend for ClaudeBackend {
                 .map(str::to_owned)
                 .to_vec();
         }
-        if req.mode.only_reads() {
+        if req.mode.only_reads() && place.is_none() {
             denied.extend(crate::permissions::EDIT_TOOLS.map(str::to_owned));
         }
         if !denied.is_empty() {
@@ -416,12 +440,23 @@ impl AgentBackend for ClaudeBackend {
         }
         let offer = panes.cloned().unwrap_or_default();
         let (prompt, images) = (req.prompt, req.images);
+        let tracker = subagents::Tracker::new(offer);
+        if let (Some(place), Some(access)) = (place, access) {
+            return spawn_cli_on_server(
+                cmd,
+                "claude",
+                move || crate::images::claude_message(&without_mentions(&prompt), &images),
+                |text| steer_message(&without_mentions(text)),
+                access.clone(),
+                |answers| Handler::new(place, access, answers).around(tracker.into_parser()),
+            );
+        }
         spawn_cli_steerable(
             cmd,
             "claude",
             move || crate::images::claude_message(&prompt, &images),
             steer_message,
-            subagents::Tracker::new(offer).into_parser(),
+            tracker.into_parser(),
         )
     }
 }
@@ -838,6 +873,7 @@ mod tests {
             mcp_config: None,
             mcp_own: Vec::new(),
             panes: None,
+            server: None,
             extra_args: Vec::new(),
             images: Vec::new(),
         };

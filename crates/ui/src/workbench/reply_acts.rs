@@ -337,7 +337,13 @@ impl Workbench {
         cx: &mut Context<Self>,
         then: impl FnOnce(&mut Self, PathBuf, &mut Window, &mut Context<Self>) + 'static,
     ) {
-        if self.remote.is_some() {
+        let there = self.server_of(self.current);
+        if let (Some(there), Some(id)) = (&there, self.current) {
+            if let Err(why) = self.files_of(id) {
+                self.info_notice = why;
+                cx.notify();
+                return;
+            }
             // On a server only as written: listing its folders is slow.
             let mount = self.mount.as_ref().map(|m| {
                 (
@@ -346,8 +352,13 @@ impl Workbench {
                 )
             });
             let path = PathBuf::from(mount_text(&mount, &path));
-            let base = self.workspace.clone().unwrap_or_default();
+            let base = PathBuf::from(&there.folder);
             then(self, base.join(path), window, cx);
+            return;
+        }
+        if self.remote.is_some() {
+            self.info_notice = "That file is on this PC. Open the chat's folder first.".into();
+            cx.notify();
             return;
         }
         let folders = self.reply_folders();
@@ -674,7 +685,7 @@ impl Workbench {
 
     /// The command that runs this chat's tests: the one the user gave before, or a guess.
     fn test_command(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<String> {
-        if self.remote.is_some() {
+        if self.remote.is_some() || self.server_of(self.current).is_some() {
             return None;
         }
         let dir = self.shown_chat_dir();

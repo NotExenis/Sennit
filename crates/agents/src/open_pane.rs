@@ -137,7 +137,7 @@ fn line(v: Value) -> String {
 }
 
 /// The stdin line that answers a message of the CLI to the server.
-fn reply(id: &str, message: Value) -> String {
+pub(crate) fn reply(id: &str, message: Value) -> String {
     line(json!({
         "type": "control_response",
         "response": {

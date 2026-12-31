@@ -2,9 +2,10 @@
 //! stdout line by line into events.
 use crate::backend::{Input, Run, RunInput};
 use crate::event::AgentEvent;
+use crate::server::Access;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::process::Stdio;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
@@ -223,7 +224,31 @@ pub(crate) fn spawn_cli_steerable(
 ) -> std::io::Result<Run> {
     let (itx, irx) = mpsc::unbounded_channel();
     let run = spawn_inner(cmd, name, prompt, parse, Some((irx, encode)))?;
-    Ok(run.with_input(RunInput(itx)))
+    Ok(run.with_input(RunInput {
+        lines: itx,
+        access: None,
+    }))
+}
+
+/// Like `spawn_cli_steerable`, for an agent on a server: `parse` gets what it needs to answer the
+/// agent's calls while it goes on.
+pub(crate) fn spawn_cli_on_server<P>(
+    cmd: Command,
+    name: &'static str,
+    prompt: impl FnOnce() -> String + Send + 'static,
+    encode: Encode,
+    access: Arc<Access>,
+    parse: impl FnOnce(mpsc::UnboundedSender<Input>) -> P,
+) -> std::io::Result<Run>
+where
+    P: FnMut(&str) -> Vec<AgentEvent> + Send + 'static,
+{
+    let (itx, irx) = mpsc::unbounded_channel();
+    let run = spawn_inner(cmd, name, prompt, parse(itx.clone()), Some((irx, encode)))?;
+    Ok(run.with_input(RunInput {
+        lines: itx,
+        access: Some(access),
+    }))
 }
 
 fn spawn_inner(

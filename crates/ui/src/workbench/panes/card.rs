@@ -85,14 +85,8 @@ pub(super) fn name_for(title: &str, list: &[Saved], taken: impl Fn(&str) -> bool
         .unwrap_or(name)
 }
 
-/// The program would run on this computer, where the project is not.
-const ON_SERVER: &str = "Programs start only in projects on this computer, not in one on a server.";
-
 /// Why a program may not start, given its entry in the list as it is stored now.
-fn refusal(remote: bool, spec: &Spec, entry: Option<&Saved>) -> Option<String> {
-    if remote {
-        return Some(ON_SERVER.into());
-    }
+fn refusal(spec: &Spec, entry: Option<&Saved>) -> Option<String> {
     let agreed = spec.is_dev() || entry.is_some_and(|s| s.is_approved(&spec.command));
     (!agreed).then(|| changed_elsewhere(&spec.title))
 }
@@ -264,7 +258,7 @@ impl Workbench {
             programs.notice = e;
         }
         self.end_other_project();
-        if self.workspace.is_some() && self.remote.is_none() {
+        if self.workspace.is_some() {
             if let Some(name) = self.last_program().filter(|s| s.on).map(|s| s.name.clone()) {
                 // A narrow window has room for one of the two, and the user did not ask.
                 let over = self.panes.area.over;
@@ -310,22 +304,13 @@ impl Workbench {
         }
     }
 
-    /// Says why nothing starts in a project on a server.
-    pub(super) fn refuse_remote(&mut self) -> bool {
-        let remote = self.remote.is_some();
-        if remote {
-            self.panes.programs.problem = Some(ON_SERVER.into());
-        }
-        remote
-    }
-
     /// Whether a program that had to wait for another one to end may start: in the meantime it may
     /// have been removed or changed.
     pub(super) fn may_still_start(&mut self, spec: &Spec) -> bool {
         let programs = &mut self.panes.programs;
         let read = programs.read(&self.db);
         let entry = programs.find(&spec.name).filter(|_| read.is_ok());
-        let refused = refusal(self.remote.is_some(), spec, entry);
+        let refused = refusal(spec, entry);
         let may = refused.is_none();
         if !may {
             programs.problem = refused;
@@ -407,9 +392,6 @@ impl Workbench {
     ) {
         // A question from before may show a command that is gone.
         self.panes.programs.ask.take_if(|a| a.start);
-        if self.refuse_remote() {
-            return;
-        }
         let read = self.panes.programs.read(&self.db);
         let program = match (read, self.panes.programs.find(&name)) {
             (Ok(()), Some(program)) => program.clone(),
@@ -1123,14 +1105,12 @@ mod tests {
             source: Source::Command(Vec::new()),
         };
         let asked = spec("tutor", "tutor");
-        assert_eq!(refusal(false, &asked, Some(&tutor)), None);
-        assert_eq!(refusal(true, &asked, Some(&tutor)).unwrap(), ON_SERVER);
-        assert!(refusal(false, &spec("tutor", "other"), Some(&tutor)).is_some());
-        assert!(refusal(false, &asked, None).is_some());
+        assert_eq!(refusal(&asked, Some(&tutor)), None);
+        assert!(refusal(&spec("tutor", "other"), Some(&tutor)).is_some());
+        assert!(refusal(&asked, None).is_some());
         // The one of `SENNIT_PANE`, and no program of the user can have its name.
         let dev = spec(Spec::DEV, "x");
-        assert_eq!(refusal(false, &dev, None).is_none(), cfg!(debug_assertions));
-        assert!(refusal(true, &dev, None).is_some());
+        assert_eq!(refusal(&dev, None).is_none(), cfg!(debug_assertions));
         let mut list = vec![];
         assert!(saved::add(&mut list, by_hand(Spec::DEV, "x")).is_err());
         // The same folder on a server is another project.

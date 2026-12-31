@@ -324,7 +324,8 @@ impl Workbench {
             for (i, a) in self.attachments.iter().enumerate() {
                 let name = a.clone();
                 let path = attach_base.join(a);
-                if agents::images::is_image(&path) {
+                // One on a server cannot be shown from here.
+                if agents::images::is_image(&path) && path.is_file() {
                     let label = path
                         .file_name()
                         .map(|n| n.to_string_lossy().into_owned())
@@ -406,7 +407,9 @@ impl Workbench {
         let composer = div()
             .id("composer")
             .drag_over::<DraggedPath>(move |d, _, _, _| d.border_color(theme_drop))
-            .on_drop(cx.listener(|this, d: &DraggedPath, _w, cx| this.attach_path(&d.path, cx)))
+            .on_drop(
+                cx.listener(|this, d: &DraggedPath, _w, cx| this.attach_from_tree(&d.path, cx)),
+            )
             .flex()
             .flex_col()
             .gap_1()
@@ -492,7 +495,7 @@ impl Workbench {
         if let Some(h) = self.usage_hint(now, cx) {
             foot = foot.child(h);
         }
-        if let Some(p) = self.other_project_bar(cx) {
+        if let Some(p) = self.server_bar(cx).or_else(|| self.other_project_bar(cx)) {
             foot = foot.child(p);
         }
         if let Some(v) = self.voice_bar(cx) {
@@ -624,33 +627,32 @@ impl Workbench {
         // In Ask and Plan only this one call is decided on.
         let reads = run.setup.mode.only_reads();
         let lasting = !removal && !q.protected && !reads;
+        let server = self.on_server(self.current, run.account.provider);
+        let first = first && server.is_none();
         let buttons = div()
             .flex()
             .flex_wrap()
             .gap_1p5()
             .child(answer("ask-once", "Allow", Approval::Once, cx).primary())
-            .when(lasting && !q.call.lasting_rules().is_empty(), |d| {
-                d.child(answer(
-                    "ask-always",
-                    super::chat::always_label(std::slice::from_ref(&q.call)),
-                    Approval::Always,
-                    cx,
-                ))
-            })
+            .when(
+                lasting && self.can_allow_always(&q.call, server.as_deref()),
+                |d| {
+                    d.child(answer(
+                        "ask-always",
+                        super::chat::always_label(std::slice::from_ref(&q.call)),
+                        Approval::Always,
+                        cx,
+                    ))
+                },
+            )
             .when(lasting, |d| {
-                let label = if first {
-                    "Allow commands for this account"
-                } else {
-                    "Allow everything"
-                };
-                d.child(
-                    answer("ask-all", label, Approval::Everything, cx)
-                        .tooltip("Do this and run any command without asking, from now on. Deleting is still asked every time."),
-                )
+                let (label, tip) = self.everything_label(first, server.as_deref());
+                d.child(answer("ask-all", label, Approval::Everything, cx).tooltip(tip))
             })
             .child(answer("ask-no", "No", Approval::Deny, cx).danger());
         let color = if removal { theme.danger } else { theme.warning };
-        let title = super::chat::question_title(&q.call, &run.account.name, first);
+        let title =
+            super::chat::question_title(&q.call, &run.account.name, first, server.as_deref());
         Some(
             banner(title, color)
                 .flex()
@@ -660,6 +662,32 @@ impl Workbench {
                 .child(buttons)
                 .into_any_element(),
         )
+    }
+
+    /// The button that allows all of a kind, and what it does.
+    pub(super) fn everything_label(
+        &self,
+        first: bool,
+        server: Option<&str>,
+    ) -> (&'static str, &'static str) {
+        match server {
+            Some(host) if self.is_root_on(host) => (
+                "Allow everything for this reply",
+                "Until this reply is done, run any command without asking.\nYou are root there, so it is not remembered. Deleting is still asked every time.",
+            ),
+            Some(_) => (
+                "Allow everything on this server",
+                "From now on, run any command on this server without asking.\nIt does not count for this PC or other servers. Deleting is still asked every time.",
+            ),
+            None if first => (
+                "Allow commands for this account",
+                "Do this and run any command without asking, from now on. Deleting is still asked every time.",
+            ),
+            None => (
+                "Allow everything",
+                "Do this and run any command without asking, from now on. Deleting is still asked every time.",
+            ),
+        }
     }
 
     /// Asks what to do with commands the agent was refused.
@@ -706,10 +734,11 @@ impl Workbench {
             );
         }
         let any_removal = p.denials.iter().any(|d| d.is_removal());
+        let server = self.on_server(self.current, p.account.provider);
         let can_remember = p
             .denials
             .iter()
-            .any(|d| !d.is_removal() && !d.lasting_rules().is_empty());
+            .any(|d| !d.is_removal() && self.can_allow_always(d, server.as_deref()));
         // The agent went on without it (answers only count for next time), or allowing it does not help.
         let done = p.worked_around || p.protected;
         let mut buttons = div().flex().flex_wrap().gap_1p5();
@@ -744,17 +773,14 @@ impl Workbench {
             );
         }
         let only_removals = p.denials.iter().all(|d| d.is_removal());
-        let first = self.settings.first_command_pending(p.account.id);
+        let first = server.is_none() && self.settings.first_command_pending(p.account.id);
         if !only_removals && !p.protected && !reads {
+            let (label, tip) = self.everything_label(first, server.as_deref());
             buttons = buttons.child(
                 Button::new("appr-all")
                     .xsmall()
-                    .label(if first {
-                        "Allow commands for this account"
-                    } else {
-                        "Allow everything"
-                    })
-                    .tooltip("Do this and run any command without asking, from now on. Deleting is still asked every time.")
+                    .label(label)
+                    .tooltip(tip)
                     .on_click(cx.listener(|this, _, w, cx| {
                         this.answer_approval(Approval::Everything, w, cx)
                     })),

@@ -427,7 +427,7 @@ pub const DEFS: &[Def] = &[
     // ---- Remote ----
     n("ssh_persist_hours", "Remote", "Keep connections open for", "How long an idle ssh connection stays open for reuse.", 4, 1, 24, 1, "h"),
     n("ssh_connect_timeout", "Remote", "Connect timeout", "How long to wait for a server before giving up.", 8, 3, 60, 1, "s"),
-    n("sshfs_cache_seconds", "Remote", "Folder cache for the AI", "How long the mounted remote folder caches listings. Lower is fresher, higher is faster.", 5, 0, 60, 1, "s"),
+    n("sshfs_cache_seconds", "Remote", "Folder cache for the AI", "For Cursor, OpenAI and the assistant on screen, which work in a mount of the server's folder: how long it caches listings. Lower is fresher, higher is faster. Claude works on the server itself and does not need it.", 5, 0, 60, 1, "s"),
 ];
 
 /// Looks up a setting's definition.
@@ -482,7 +482,7 @@ pub const TOOLS_KEY: &str = "agent_allowed_tools";
 pub fn tool_list(stored: Option<String>) -> Vec<String> {
     let text = stored.unwrap_or_default();
     text.lines()
-        .filter(|l| validate_tool(l).is_ok() && !agents::is_removal_rule(l))
+        .filter(|l| validate_tool(l).is_ok() && !agents::is_removal_rule(of_server(l).1))
         .map(str::to_owned)
         .collect()
 }
@@ -619,13 +619,19 @@ impl Settings {
     pub fn add_tool(&mut self, pattern: &str) -> Result<(), String> {
         let p = pattern.trim();
         validate_tool(p).map_err(str::to_owned)?;
-        if agents::is_removal_rule(p) {
+        if agents::is_removal_rule(of_server(p).1) {
             return Err("Commands that delete things are always asked about, so they cannot be allowed in advance.".into());
         }
         if !self.allowed_tools.iter().any(|t| t == p) {
             self.allowed_tools.push(p.to_owned());
         }
         Ok(())
+    }
+
+    /// The patterns that count on this computer, or on a server (`user@host`).
+    pub fn tools_for<'a>(&'a self, server: Option<&'a str>) -> impl Iterator<Item = &'a str> {
+        let all = self.allowed_tools.iter().map(|t| of_server(t));
+        all.filter(move |(on, _)| *on == server).map(|(_, t)| t)
     }
 
     /// Adds every pattern of a preset.
@@ -655,9 +661,23 @@ pub fn matches_filter(d: &Def, filter: &str) -> bool {
         || d.key.contains(&f)
 }
 
-/// A tool pattern as the Claude CLI takes it: `Name` or `Name(rule)`. Anything that
-/// could be read as a command-line flag or spans lines is rejected.
+/// Takes a pattern that counts on one server only, `user@host Bash(make:*)`, apart.
+pub fn of_server(p: &str) -> (Option<&str>, &str) {
+    match p.split_once(' ') {
+        Some((host, rest)) if !host.contains('(') && !rest.starts_with(['(', ' ']) => {
+            (Some(host), rest)
+        }
+        _ => (None, p),
+    }
+}
+
+/// A tool pattern as the Claude CLI takes it: `Name` or `Name(rule)`, with a server before it if it
+/// counts only there. Anything that could be read as a command-line flag or spans lines is rejected.
 pub fn validate_tool(p: &str) -> Result<(), &'static str> {
+    let (host, p) = of_server(p);
+    if host.is_some_and(|h| h.is_empty() || h.starts_with('-') || h.len() > 200) {
+        return Err("Before the space goes the server, for example me@server Bash(make:*).");
+    }
     let name_end = p.find('(').unwrap_or(p.len());
     let name = &p[..name_end];
     let name_ok = !name.is_empty()
@@ -833,9 +853,25 @@ mod tests {
             "1Bash",
             "a\nb",
             "Bash (x)",
+            "-x Bash",
+            "me@box --bad",
         ] {
             assert!(validate_tool(bad).is_err(), "{bad:?}");
         }
+    }
+
+    #[core::prelude::v1::test]
+    fn a_permission_counts_only_where_it_was_given() {
+        let mut s = Settings::default();
+        s.add_tool("Bash(git push:*)").unwrap();
+        s.add_tool("me@box:22 Bash(npm test:*)").unwrap();
+        assert!(s.add_tool("me@box:22 Bash(rm:*)").is_err());
+        let on = |h| s.tools_for(h).collect::<Vec<_>>();
+        assert_eq!(on(None), ["Bash(git push:*)"]);
+        assert_eq!(on(Some("me@box:22")), ["Bash(npm test:*)"]);
+        assert!(on(Some("me@other")).is_empty());
+        let stored = "me@box:22 Bash(npm test:*)\nme@box Bash(rm:*)";
+        assert_eq!(tool_list(Some(stored.into())).len(), 1);
     }
 
     #[core::prelude::v1::test]

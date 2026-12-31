@@ -455,6 +455,11 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(Err(why)) = self.current.map(|id| self.files_of(id)) {
+            self.info_notice = why;
+            cx.notify();
+            return;
+        }
         if self.remote.is_none() {
             self.pending_cwd = Some(self.shown_chat_dir()).filter(|d| d.is_dir());
         }

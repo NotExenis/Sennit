@@ -72,7 +72,7 @@ impl Workbench {
         {
             return None;
         }
-        let cwd = self.shown_chat_dir();
+        let cwd = self.shown_session_dir();
         self.db
             .session_use(chat_id, account_id, &cwd.to_string_lossy())
             .ok()

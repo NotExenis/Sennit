@@ -721,16 +721,19 @@ impl Workbench {
             }
             if let Some(q) = run.questions.first() {
                 let reads = run.setup.mode.only_reads();
-                let first = self.settings.first_command_pending(run.account.id);
+                let server = self.on_server(self.current, run.account.provider);
+                let first = server.is_none() && self.settings.first_command_pending(run.account.id);
                 let asked = q.id.clone();
                 let rows = approval_picks(
                     &q.call.detail,
                     "Allow",
                     Offer {
                         removal: q.call.is_removal(),
-                        always: !reads && !q.protected && !q.call.lasting_rules().is_empty(),
-                        everything: !reads && !q.protected,
-                        first,
+                        always: !reads
+                            && !q.protected
+                            && self.can_allow_always(&q.call, server.as_deref()),
+                        everything: (!reads && !q.protected)
+                            .then(|| self.everything_label(first, server.as_deref()).0),
                     },
                     move |this, choice, w, cx| {
                         if this.is_asked(&asked, cx) {
@@ -738,7 +741,12 @@ impl Workbench {
                         }
                     },
                 );
-                let title = super::chat::question_title(&q.call, &run.account.name, first);
+                let title = super::chat::question_title(
+                    &q.call,
+                    &run.account.name,
+                    first,
+                    server.as_deref(),
+                );
                 return Some((title, rows));
             }
             if !run.waiting {
@@ -746,7 +754,8 @@ impl Workbench {
             }
         }
         let p = self.approvals.get(&self.current?)?;
-        let first = self.settings.first_command_pending(p.account.id);
+        let server = self.on_server(self.current, p.account.provider);
+        let first = server.is_none() && self.settings.first_command_pending(p.account.id);
         let details: Vec<&str> = p.denials.iter().map(|d| d.detail.as_str()).collect();
         let asked = p.denials.clone();
         let act = move |this: &mut Self, choice, w: &mut Window, cx: &mut Context<Self>| {
@@ -765,13 +774,14 @@ impl Workbench {
             });
             return Some((title, vec![no]));
         }
-        let some = |test: fn(&agents::Denial) -> bool| p.denials.iter().any(test);
+        let some = |test: &dyn Fn(&agents::Denial) -> bool| p.denials.iter().any(test);
         let reads = self.mode_of(self.current).only_reads();
         let offer = Offer {
-            removal: some(|d| d.is_removal()),
-            always: !reads && some(|d| !d.is_removal() && !d.lasting_rules().is_empty()),
-            everything: !reads && some(|d| !d.is_removal()),
-            first,
+            removal: some(&|d| d.is_removal()),
+            always: !reads
+                && some(&|d| !d.is_removal() && self.can_allow_always(d, server.as_deref())),
+            everything: (!reads && some(&|d| !d.is_removal()))
+                .then(|| self.everything_label(first, server.as_deref()).0),
         };
         Some((
             title,
@@ -900,9 +910,8 @@ impl Workbench {
 struct Offer {
     removal: bool,
     always: bool,
-    everything: bool,
-    /// The first command of the account on this computer.
-    first: bool,
+    /// How allowing all of a kind is called here, if that is offered.
+    everything: Option<&'static str>,
 }
 
 /// The answers to something the agent wants to do. What deletes starts at "No", so that Enter
@@ -928,17 +937,9 @@ fn approval_picks(
         let label = "Always allow this".to_string();
         rows.push(pick(IconName::CheckCheck, label, Approval::Always));
     }
-    if offer.everything && !offer.removal {
-        let label = if offer.first {
-            "Allow commands for this account"
-        } else {
-            "Allow everything (deleting is still asked)"
-        };
-        rows.push(pick(
-            IconName::ShieldCheck,
-            label.into(),
-            Approval::Everything,
-        ));
+    if let Some(label) = offer.everything.filter(|_| !offer.removal) {
+        let label = format!("{label} (deleting is still asked)");
+        rows.push(pick(IconName::ShieldCheck, label, Approval::Everything));
     }
     let no = pick(IconName::X, "No".into(), Approval::Deny);
     rows.insert(if offer.removal { 0 } else { rows.len() }, no);
@@ -1099,8 +1100,7 @@ mod tests {
         let offer = |removal| Offer {
             removal,
             always: !removal,
-            everything: true,
-            first: false,
+            everything: Some("Allow everything"),
         };
         let rows = approval_picks("rm -r build", "Allow", offer(true), |_, _, _, _| {});
         assert_eq!(labels(&rows), ["No", "Allow: rm -r build"]);

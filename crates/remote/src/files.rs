@@ -98,8 +98,17 @@ pub(crate) fn posix(p: &str) -> std::borrow::Cow<'_, str> {
 }
 
 /// Quotes a path for `sh` (after converting it to POSIX form).
-fn sqp(p: &str) -> String {
+pub(crate) fn sqp(p: &str) -> String {
     sq(&posix(p))
+}
+
+/// What the script printed. Before the mark is what the login shell prints when it starts, for
+/// example from an `echo` in `.bashrc`; it must not end up in a file that is read.
+fn after_mark(mut out: Vec<u8>, mark: &str) -> Option<Vec<u8>> {
+    let mark = format!("{mark}\n").into_bytes();
+    let at = out.windows(mark.len()).position(|w| w == mark)?;
+    out.drain(..at + mark.len());
+    Some(out)
 }
 
 /// A `sh` expression for a path, expanding a leading `~` to `$HOME`.
@@ -134,8 +143,25 @@ impl Session {
         self
     }
 
+    pub(crate) fn target(&self) -> &Target {
+        &self.target
+    }
+
+    pub(crate) fn control_dir(&self) -> &std::path::Path {
+        &self.control_dir
+    }
+
+    pub(crate) fn extra_args(&self) -> &[String] {
+        &self.extra_args
+    }
+
     #[cfg(all(test, unix))]
-    fn local() -> Self {
+    pub(crate) fn is_local(&self) -> bool {
+        matches!(self.transport, Transport::Local { .. })
+    }
+
+    #[cfg(all(test, unix))]
+    pub(crate) fn local() -> Self {
         Self {
             target: Target::alias("localhost").unwrap(),
             control_dir: PathBuf::new(),
@@ -251,7 +277,8 @@ impl Session {
             .kill_on_drop(true);
         let mut child = cmd.spawn().map_err(|e| RemoteError::Spawn(e.to_string()))?;
         let mut stdin = child.stdin.take();
-        let body = format!("{PRELUDE}\n{script}\n");
+        let mark = crate::exec::mark();
+        let body = format!("{PRELUDE}\nprintf '%s\\n' {mark}\n{script}\n");
         let feed = async move {
             if let Some(mut si) = stdin.take() {
                 let _ = si.write_all(body.as_bytes()).await;
@@ -267,7 +294,8 @@ impl Session {
             Ok(Ok(o)) => o,
         };
         if out.status.success() {
-            return Ok(out.stdout);
+            return after_mark(out.stdout, &mark)
+                .ok_or_else(|| RemoteError::Failed("the server gave an unexpected answer".into()));
         }
         let err = String::from_utf8_lossy(&out.stderr);
         match out.status.code() {
@@ -368,6 +396,7 @@ fi"#,
         let script = format!(
             r#"p={p}
 [ -f "$p" ] || {{ echo 'not a regular file' >&2; exit 2; }}
+[ -r "$p" ] || {{ echo 'Permission denied' >&2; exit 2; }}
 sz=$(wc -c < "$p" | tr -d ' ')
 [ "$sz" -le {max} ] || exit 3
 st "$p"
@@ -446,6 +475,20 @@ st "$p""#,
         ))
         .await
         .map(|_| ())
+    }
+
+    /// Creates a folder and those above it, as far as they are missing.
+    pub async fn create_dirs(&self, path: &str) -> Result<()> {
+        self.run(&format!("mkdir -p -- {}", sqp(path)))
+            .await
+            .map(|_| ())
+    }
+
+    /// Like `create_dirs`, but what is new is for the user alone.
+    pub async fn create_private_dirs(&self, path: &str) -> Result<()> {
+        self.run(&format!("umask 077; mkdir -p -- {}", sqp(path)))
+            .await
+            .map(|_| ())
     }
 
     /// Creates a folder; fails with `Exists` if the name is taken.
@@ -538,6 +581,17 @@ mod tests {
         std::fs::create_dir_all(&d).unwrap();
         // macOS temp folders are symlinks (/var -> /private/var): compare real paths.
         d.canonicalize().unwrap()
+    }
+
+    #[test]
+    fn what_the_login_shell_prints_is_no_part_of_the_answer() {
+        let cut = |out: &str| after_mark(out.into(), "m1");
+        assert_eq!(
+            cut("Welcome!\nm1\n14 99\ntext\n").unwrap(),
+            b"14 99\ntext\n"
+        );
+        assert_eq!(cut("m1\n").unwrap(), b"");
+        assert_eq!(cut("Welcome!\n"), None);
     }
 
     #[test]

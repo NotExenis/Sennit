@@ -401,6 +401,9 @@ pub struct RunRequest {
     /// What the agent is told about the pane and can open there during the turn. `None`: the chat has
     /// no pane. Only with `ask`.
     pub panes: Option<crate::open_pane::PaneOffer>,
+    /// The server the agent works on, instead of this computer. Claude only, and `cwd` is then only
+    /// where the CLI itself runs.
+    pub server: Option<crate::server::ServerTools>,
     /// Claude options the chat was started with (see `options::parse`). Claude only.
     pub extra_args: Vec<String>,
     /// Image files the model should see with this prompt (see `images::is_image`). Claude
@@ -409,6 +412,32 @@ pub struct RunRequest {
 }
 
 impl RunRequest {
+    #[cfg(test)]
+    pub(crate) fn for_tests() -> Self {
+        Self {
+            config_dir: "/acc".into(),
+            prompt: "hi".into(),
+            resume: None,
+            cwd: None,
+            allow_edits: false,
+            mode: Default::default(),
+            model: None,
+            effort: None,
+            allowed_tools: Vec::new(),
+            ask: false,
+            todos: false,
+            approved_removals: Vec::new(),
+            allow_shell: false,
+            instructions: String::new(),
+            mcp_config: None,
+            mcp_own: Vec::new(),
+            panes: None,
+            server: None,
+            extra_args: Vec::new(),
+            images: Vec::new(),
+        }
+    }
+
     /// Whether files may be changed without asking.
     pub(crate) fn edits_freely(&self) -> bool {
         self.allow_edits && !self.mode.only_reads()

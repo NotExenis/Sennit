@@ -95,7 +95,7 @@ Neither may lead out of the folder with `..`. There is no shell: no `&&`, no `~`
 
 - **Hidden** is not stopped. After `hidden` there is no need to draw; `shown` tells when to go on.
 - **Start again** (the arrow in the pane) is a new process: send everything again.
-- **A project on a server** (SSH): no program starts there.
+- **A project on a server** (SSH): the program runs on the user's computer and is told of no project folder.
 - **Another project:** the program is stopped. The new project gets the program that was last used
   there, at once if "Start with project" is on, otherwise when the user opens the pane.
 - **Two windows** can run the same program at the same time, with the same `data_dir`.
@@ -295,7 +295,7 @@ tools in the same reply. If it ends right away, Claude gets the last lines of it
 stderr. Keep what should survive this in `data_dir`.
 
 **Who gets them:** chats with Claude that belong to the open project and work in its folder. Not: Cursor
-and OpenAI, attempts, the assistant on screen, chats of other projects, folders on a server. The
+and OpenAI, attempts, the assistant on screen, chats of other projects. The
 program has to be ready when Claude starts on a reply, unless Claude opened it. When the user opens it
 during a reply, Claude gets the tools with the next one.
 

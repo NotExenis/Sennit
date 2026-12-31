@@ -140,7 +140,8 @@ impl Workbench {
         if folder == self.root.join("scratch") {
             return None;
         }
-        let on_server = self.current_mount().is_some_and(|m| m.path == folder);
+        let on_server = self.current_mount().is_some_and(|m| m.path == folder)
+            || folder.starts_with(self.root.join("server-chats"));
         self.slow_folders.retain(|_, t| t.elapsed() < SLOW_AGAIN);
         let skip = if on_server {
             Some(Unseen::Remote)
