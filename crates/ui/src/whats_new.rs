@@ -14,6 +14,27 @@ pub struct Notes {
 /// Newest first. Every release has an entry (a test compares the first one with `Cargo.toml`).
 pub const RELEASES: &[Notes] = &[
 Notes {
+    version: "0.1.33",
+    items: &[
+        (
+            "Claude works on the server",
+            "Open a folder on a server and Claude's commands, reading and edits run there. \
+             The chat shows SSH: you@server. You install nothing on the server and do not \
+             sign in to Claude there.",
+        ),
+        (
+            "Questions name the server",
+            "Always allow counts only for that server. Signed in as root, the chat says so \
+             and asks before each change. Stop ends the command on the server too.",
+        ),
+        (
+            "If the connection drops",
+            "Nothing runs on this computer instead. Reconnect, and the chat goes on. \
+             Cursor, OpenAI and the assistant on screen still use a mount of the folder.",
+        ),
+    ],
+},
+Notes {
     version: "0.1.32",
     items: &[
         (
