@@ -338,6 +338,7 @@ impl Workbench {
         let file = Button::new("file-menu")
             .ghost()
             .small()
+            .flex_shrink_0()
             .label("File")
             .dropdown_menu(move |menu, _w, _cx| {
                 let menu = menu
@@ -359,6 +360,8 @@ impl Workbench {
         let folder = Button::new("folder-menu")
             .ghost()
             .small()
+            .min_w_0()
+            .max_w_full()
             .icon(Icon::new(IconName::FolderOpen))
             .label(title)
             .dropdown_caret(true)
@@ -390,6 +393,7 @@ impl Workbench {
             .flex()
             .items_center()
             .min_w_0()
+            .overflow_hidden()
             .gap_1()
             .child(file)
             .child(folder)

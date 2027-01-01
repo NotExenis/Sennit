@@ -32,6 +32,12 @@ cargo clippy --workspace --all-targets -- -D warnings
 
 - Never run a test copy of the app on the real data: set `XDG_DATA_HOME` (Linux) or, in debug builds on any system, `SENNIT_DATA_DIR` to a scratch folder first. The real data folder holds the accounts' logins.
 - `cargo clippy` does not rebuild the program; run `cargo build -p ui` before starting `target/debug/ui` directly.
+- Keep only the build output of the last build. Older output (`target/` folders, side builds made with `--target-dir`, old copies of the built app) may be deleted without asking, and should be:
+  - when a worktree's work is merged or finished, delete its `target/`;
+  - when a side build has served its purpose, delete its folder;
+  - when the main `target/` is over about 40 GB (`du -sh target`), run `cargo clean` and build once.
+
+  First check that no build or program is running from it. This covers only what a build can make again: never source, uncommitted changes, notes, databases, test scripts or their data, and not a built tool that `HANDOFF.md` says is still used.
 - Debug builds take `SENNIT_*` environment variables to open a given screen, file or chat at startup: `git grep SENNIT_ crates/ui`.
 - Tests that need a real CLI or server are `#[ignore]`d and explain in the file how to run them. Those with a real account use up its limits: ask first.
 

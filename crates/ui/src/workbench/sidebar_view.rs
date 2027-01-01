@@ -823,15 +823,21 @@ impl Workbench {
         } else {
             theme.muted_foreground
         };
+        let width = f32::from(window.viewport_size().width);
+        // Half-width windows keep the search box; the shortcut and long labels give way.
+        let show_shortcut = width >= 1200.;
+        let compact = width < 1100.;
         let left = div()
             .flex_1()
             .min_w_0()
+            .overflow_hidden()
             .flex()
             .items_center()
             .gap_1()
             .child(
                 div()
                     .flex()
+                    .flex_none()
                     .items_center()
                     .gap_1p5()
                     .pr_2()
@@ -844,11 +850,15 @@ impl Workbench {
                     ),
             )
             .child(self.project_menus(title, cx));
+        // The search box gives way first: a fixed 320px plus Disconnect cannot fit a half-width window.
         let palette = div()
             .id("palette-trigger")
             .w(px(320.))
+            .max_w(px(320.))
+            .min_w(px(36.))
             .h(px(24.))
-            .flex_none()
+            .flex_shrink_1()
+            .overflow_hidden()
             .flex()
             .items_center()
             .gap_2()
@@ -864,24 +874,33 @@ impl Workbench {
             // A press here is a click, never the start of a window drag.
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
             .on_click(cx.listener(|this, _, window, cx| this.toggle_palette(window, cx)))
-            .child(glyph(IconName::Search, &theme))
-            .child(div().flex_1().child("Search or run a command"))
+            .child(div().flex_none().child(glyph(IconName::Search, &theme)))
             .child(
                 div()
-                    .text_xs()
-                    .px_1p5()
-                    .corners_sm()
-                    .border_1()
-                    .border_color(theme.border)
-                    .child(if cfg!(target_os = "macos") {
-                        "⌘⇧P"
-                    } else {
-                        "Ctrl+Shift+P"
-                    }),
-            );
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .child("Search or run a command"),
+            )
+            .when(show_shortcut, |d| {
+                d.child(
+                    div()
+                        .flex_none()
+                        .text_xs()
+                        .px_1p5()
+                        .corners_sm()
+                        .border_1()
+                        .border_color(theme.border)
+                        .child(if cfg!(target_os = "macos") {
+                            "⌘⇧P"
+                        } else {
+                            "Ctrl+Shift+P"
+                        }),
+                )
+            });
         let right = div()
             .flex_1()
-            .min_w_0()
+            .flex_shrink_0()
             .flex()
             .items_center()
             .justify_end()
@@ -890,9 +909,13 @@ impl Workbench {
                 Button::new("disconnect")
                     .ghost()
                     .small()
+                    .max_w(px(200.))
                     .icon(Icon::new(IconName::Unplug).text_color(theme.success))
-                    .label(format!("Disconnect {}", r.label()))
-                    .tooltip("Close the ssh connection and return to local files")
+                    .when(!compact, |b| b.label(format!("Disconnect {}", r.label())))
+                    .tooltip(format!(
+                        "Disconnect from {} and return to local files",
+                        r.label()
+                    ))
                     .on_click(cx.listener(|this, _, window, cx| this.disconnect_remote(window, cx)))
             }))
             .child(self.view_switch(cx))
@@ -900,10 +923,12 @@ impl Workbench {
                 Button::new("allow-edits")
                     .ghost()
                     .small()
-                    .label(if self.allow_edits {
-                        "Agent edits on"
-                    } else {
-                        "Agent edits off"
+                    .when(!compact, |b| {
+                        b.label(if self.allow_edits {
+                            "Agent edits on"
+                        } else {
+                            "Agent edits off"
+                        })
                     })
                     .icon(Icon::new(IconName::Pencil).text_color(edits_color))
                     .tooltip("In Edit mode: let the agent change files without asking")
