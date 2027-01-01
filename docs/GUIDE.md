@@ -28,6 +28,9 @@ multiple cursors with Ctrl+D, go to line, toggle comment, and move, duplicate or
 Early support for [Rattle](https://github.com/anthropics/rattle), Anthropic's verified language: `.rt` files and
 their AnTT proofs (`.antt`) are highlighted, and with `antt` on your `PATH` its language server shows problems,
 types and definitions in the proofs. There is no language server for `.rt` files yet, and no formatting for either.
+[Blood](https://github.com/anomalyco/blood) files (`.blood`) are highlighted too. With Blood installed (`blood` on your `PATH`), its
+language server shows problems and the outline, and hover and definitions as long as the file has no errors. Blood itself has no
+completion, rename or formatting yet.
 Ctrl+N (or a double-click on the empty part of the tab bar) starts an untitled file, which asks
 where to go when you save it; Ctrl+Shift+S saves any file under another name, also in a folder on
 a server, and asks before it replaces a file. Quitting warns about untitled files with text in them.

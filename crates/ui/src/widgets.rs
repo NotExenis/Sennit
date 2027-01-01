@@ -204,7 +204,7 @@ pub fn file_icon(name: &str) -> IconName {
     let ext = name.rsplit_once('.').map(|(_, e)| e).unwrap_or("");
     match ext {
         "rs" | "py" | "js" | "ts" | "tsx" | "jsx" | "go" | "c" | "h" | "cpp" | "hpp" | "java"
-        | "cs" | "sh" | "html" | "css" | "sql" | "php" | "phtml" | "rt" | "antt" => {
+        | "cs" | "sh" | "html" | "css" | "sql" | "php" | "phtml" | "rt" | "antt" | "blood" => {
             IconName::FileCode
         }
         "md" | "txt" => IconName::FileText,
@@ -217,7 +217,7 @@ pub fn file_icon(name: &str) -> IconName {
 pub fn file_icon_color(name: &str, theme: &Theme) -> Option<Hsla> {
     let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase());
     Some(match ext.as_deref()? {
-        "rs" | "java" | "html" | "htm" | "rb" | "swift" => theme.red,
+        "rs" | "java" | "html" | "htm" | "rb" | "swift" | "blood" => theme.red,
         "js" | "jsx" | "mjs" | "cjs" | "py" | "sql" => theme.yellow,
         "ts" | "tsx" | "c" | "h" | "cpp" | "hpp" | "cc" | "go" | "md" => theme.blue,
         "css" | "scss" | "cs" | "kt" | "php" | "phtml" | "lua" | "rt" | "antt" => theme.magenta,

@@ -14,6 +14,9 @@ Highlighting for AnTT files uses the grammar in crates/ui/grammars/antt from Rat
 Anthropic PBC, under the Apache License 2.0 (the text of LICENSE-APACHE). Rattle includes software
 developed at Anthropic PBC.
 
+Highlighting for Blood files uses the grammar in crates/ui/grammars/blood, Copyright (c) 2026 Anomaly,
+under the MIT license (the same text as LICENSE-MIT).
+
 Speech recognition uses whisper.cpp, Copyright (c) 2023-2024 The ggml authors, under the MIT license
 (the same text as LICENSE-MIT). The speech models are not part of a release but downloaded when the
 user asks for them: "Parakeet TDT 0.6B v3" by NVIDIA (CC BY 4.0,
@@ -25,5 +28,5 @@ Trademarks
 "Claude" and "Anthropic" are trademarks of Anthropic, PBC. "Cursor" is a trademark of
 Anysphere Inc. "OpenAI" is a trademark of OpenAI. This project is independent and is
 not affiliated with, endorsed by, or sponsored by any of them. It does not include any
-of their software except the open-source grammar named above: it launches command-line tools that you install and sign in to
+of their software except the open-source AnTT grammar named above: it launches command-line tools that you install and sign in to
 yourself, under your own accounts and their terms.

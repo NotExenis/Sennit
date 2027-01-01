@@ -1,14 +1,16 @@
-//! Highlighting for languages the UI library does not know: Rattle and its proof language AnTT.
+//! Highlighting for languages the UI library does not know: Blood, Rattle and its proof language AnTT.
 use gpui_kit::component::highlighter::{LanguageConfig, LanguageRegistry};
 use tree_sitter_language::LanguageFn;
 
 extern "C" {
     fn tree_sitter_antt() -> *const ();
+    fn tree_sitter_blood() -> *const ();
 }
 
-// SAFETY: the function comes from the generated parser in `grammars/antt` and returns a pointer
-// to its static, never changing tables, which is what `LanguageFn` asks for.
+// SAFETY: the functions come from the generated parsers in `grammars/` and return a pointer to
+// their static, never changing tables, which is what `LanguageFn` asks for.
 const ANTT: LanguageFn = unsafe { LanguageFn::from_raw(tree_sitter_antt) };
+const BLOOD: LanguageFn = unsafe { LanguageFn::from_raw(tree_sitter_blood) };
 
 /// Rattle's own words, which Rust's grammar takes for names. Of two rules the first one wins.
 const RATTLE_WORDS: &str = r#"
@@ -29,6 +31,9 @@ pub fn register() {
     let highlights = include_str!("../grammars/antt/highlights.scm");
     let antt = LanguageConfig::new("antt", ANTT.into(), vec![], highlights, "", "");
     registry.register("antt", &antt);
+    let highlights = include_str!("../grammars/blood/highlights.scm");
+    let blood = LanguageConfig::new("blood", BLOOD.into(), vec![], highlights, "", "");
+    registry.register("blood", &blood);
 }
 
 #[cfg(test)]
@@ -71,5 +76,23 @@ mod tests {
         check("antt", text, "comment", &["-- Two"]);
         check("antt", text, "keyword", &["data", "where"]);
         check("antt", text, "type", &["Two :"]);
+    }
+
+    #[core::prelude::v1::test]
+    fn blood_is_colored() {
+        let text = "namespace demo\n\n// Says hello\npub fn greet(name: str) -> str {\n    \
+                    \"hello $name\"\n}\n\nfn r#type(n: u8) -> u8 { n }\n\n\
+                    test \"greets\" {\n    assert greet(\"a\") == \"hello a\"\n}\n";
+        check("blood", text, "comment", &["// Says"]);
+        let words = ["namespace", "pub", "fn", "test \"", "assert"];
+        check("blood", text, "keyword", &words);
+        check(
+            "blood",
+            text,
+            "function",
+            &["greet(name", "r#type", "greet(\"a"],
+        );
+        check("blood", text, "type", &["str)", "u8"]);
+        check("blood", text, "string", &["\"greets"]);
     }
 }

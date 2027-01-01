@@ -17,7 +17,7 @@ another dependency pulls it in anyway, so it costs no extra build time or size.
 
 ## Editor features
 
-`lsp-types` and `serde` in `lsp` (already in the tree through gpui-component; the LSP message types), `image` in ui (pasted images: decode, scale, re-encode; image tabs read the size from the header; already in the tree through gpui, whose features include ours), `base64` in agents (images sent inline to the Claude CLI; already in the tree through `remote`) and in ui (the picture inside an exported look). `tree-sitter-language` in ui and `cc` as its build dependency (both already in the tree through every grammar) for the AnTT grammar in `crates/ui/grammars/antt`, which is on no registry: about 90 KB, generated code from the Rattle repository (see the README there).
+`lsp-types` and `serde` in `lsp` (already in the tree through gpui-component; the LSP message types), `image` in ui (pasted images: decode, scale, re-encode; image tabs read the size from the header; already in the tree through gpui, whose features include ours), `base64` in agents (images sent inline to the Claude CLI; already in the tree through `remote`) and in ui (the picture inside an exported look). `tree-sitter-language` in ui and `cc` as its build dependency (both already in the tree through every grammar) for the AnTT grammar in `crates/ui/grammars/antt`, which is on no registry: about 90 KB, generated code from the Rattle repository (see the README there), and for the Blood grammar in `crates/ui/grammars/blood`: about 2.5 MB in the program, from `anomalyco/tree-sitter-blood`.
 
 ## Language server installs
 

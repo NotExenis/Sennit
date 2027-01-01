@@ -25,7 +25,7 @@ pub(crate) enum Comment {
 pub(crate) fn comment_style(lang: &str) -> Option<Comment> {
     Some(match lang {
         "rust" | "javascript" | "typescript" | "tsx" | "go" | "c" | "cpp" | "java" | "csharp"
-        | "php" | "rattle" | "json" => Comment::Line("//"),
+        | "php" | "rattle" | "blood" | "json" => Comment::Line("//"),
         "python" | "bash" | "toml" | "yaml" => Comment::Line("#"),
         "sql" | "antt" => Comment::Line("--"),
         "html" | "markdown" => Comment::Block("<!--", "-->"),

@@ -197,3 +197,26 @@ async fn antt_reports_problems_and_shows_types() {
     }
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[tokio::test]
+async fn blood_reports_problems_and_finds_definitions() {
+    let dir = scratch("blood");
+    let package =
+        "Package {\n    name: \"demo\"\n    version: \"0.1.0\"\n    entry: \"demo.main\"\n}\n";
+    std::fs::write(dir.join("package.blood"), package).unwrap();
+    let file = dir.join("main.blood");
+    let text = "namespace demo\n\npub fn greet() -> str {\n    \"hello\"\n}\n\n\
+                pub fn twice() -> str {\n    greet()\n}\n\npub fn wrong() -> str {\n    missing()\n}\n";
+    if let Some((server, _events, found)) = open("blood", &dir, &file, text).await {
+        assert!(found.iter().any(|d| d.range.start.line == 11), "{found:?}");
+        // It says nothing about a file with errors, so correct that first.
+        server.change(&file, &text.replace("missing()", "greet()"));
+        let hover = server.hover(&file, Position::new(7, 6)).await.unwrap();
+        assert!(format!("{hover:?}").contains("greet"), "{hover:?}");
+        let to = server.definition(&file, Position::new(7, 6)).await.unwrap();
+        assert_eq!(to[0].target_selection_range.start.line, 2, "{to:?}");
+        assert!(!server.outline(&file).await.unwrap().is_empty());
+        server.shutdown().await;
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}

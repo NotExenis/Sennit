@@ -1,9 +1,10 @@
-//! Compiles the AnTT grammar (`grammars/antt`). On Windows also: embed the icon and the version information into the executable. The application
+//! Compiles the grammars in `grammars/`. On Windows also: embed the icon and the version information into the executable. The application
 //! manifest (DPI awareness, modern controls) is already embedded by gpui; adding a second one
 //! fails the link with CVT1100 (duplicate MANIFEST resource), so it is deliberately not here.
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
-    build_antt_grammar();
+    build_grammar("antt");
+    build_grammar("blood");
     println!("cargo:rerun-if-changed=windows/app.ico");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
@@ -61,8 +62,8 @@ END
         .expect("embed the Windows resources");
 }
 
-fn build_antt_grammar() {
-    let dir = std::path::Path::new("grammars").join("antt");
+fn build_grammar(name: &str) {
+    let dir = std::path::Path::new("grammars").join(name);
     println!("cargo:rerun-if-changed={}", dir.display());
     let mut c = cc::Build::new();
     c.std("c11").include(&dir).warnings(false);
@@ -70,5 +71,5 @@ fn build_antt_grammar() {
         c.flag("-utf-8");
     }
     c.file(dir.join("parser.c")).file(dir.join("scanner.c"));
-    c.compile("tree-sitter-antt");
+    c.compile(&format!("tree-sitter-{name}"));
 }

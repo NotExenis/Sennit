@@ -250,6 +250,17 @@ pub static CATALOG: &[Entry] = &[
         programs: &["antt"],
         source: Source::Manual("Build antt from the Rattle repository and put it on your PATH."),
     },
+    Entry {
+        id: "blood",
+        name: "Blood",
+        languages: "Blood",
+        about: "Part of the Blood compiler, so it always fits the version you build with. Problems, and hover and definitions while the file has no errors; no completion yet.",
+        version: "",
+        license: "MIT",
+        website: "https://github.com/anomalyco/blood",
+        programs: &["blood"],
+        source: Source::Manual("Install Blood as described on blood-lang.org, put blood on your PATH and restart Sennit."),
+    },
 ];
 
 const CLANGD_MAC: &str =
@@ -337,6 +348,7 @@ mod tests {
             "csharp",
             "php",
             "antt",
+            "blood",
         ] {
             assert!(for_language(lang).is_some(), "{lang}");
         }

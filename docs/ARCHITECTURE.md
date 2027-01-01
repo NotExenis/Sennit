@@ -229,7 +229,7 @@ Clicking it opens the commit in the window Source Control uses.
 ### Highlighting
 
 The grammars come with gpui-component, one Cargo feature each (`ui/Cargo.toml`); `workspace::language_name` picks one by
-extension. `grammars.rs` adds those it lacks: AnTT from `ui/grammars/antt` (C, compiled by `build.rs`), and Rattle, which is
+extension. `grammars.rs` adds those it lacks: AnTT and Blood from `ui/grammars/` (C, compiled by `build.rs`), and Rattle, which is
 the Rust grammar under another name plus its own keywords, until it has a grammar.
 
 ### Language servers

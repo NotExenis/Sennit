@@ -511,6 +511,7 @@ pub fn language_name(path: &Path) -> &'static str {
         "php" | "phtml" => "php",
         "rt" => "rattle",
         "antt" => "antt",
+        "blood" => "blood",
         "sh" | "bash" | "zsh" => "bash",
         "html" | "htm" => "html",
         "css" | "scss" => "css",
@@ -746,6 +747,7 @@ mod tests {
         assert_eq!(language_name(Path::new("views/home.phtml")), "php");
         assert_eq!(language_name(Path::new("src/lib.rt")), "rattle");
         assert_eq!(language_name(Path::new("proofs/Lib.antt")), "antt");
+        assert_eq!(language_name(Path::new("package.blood")), "blood");
     }
 
     #[test]

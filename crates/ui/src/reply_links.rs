@@ -11,6 +11,7 @@ const ENDINGS: &[&str] = &[
     "astro",
     "bash",
     "bat",
+    "blood",
     "c",
     "cc",
     "cfg",

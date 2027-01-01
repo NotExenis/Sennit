@@ -41,6 +41,8 @@ pub fn candidates(lang: &str) -> &'static [(&'static str, &'static [&'static str
         ],
         // The proofs of a Rattle program; Rattle itself has no server yet.
         "antt" => &[("antt", &["lsp"])],
+        // Part of the compiler; it switches to the version the project pins by itself.
+        "blood" => &[("blood", &["lsp"])],
         _ => &[],
     }
 }

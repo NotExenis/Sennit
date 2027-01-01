@@ -448,7 +448,7 @@ fn only_comments(rel: &Path, hunk: &Hunk) -> bool {
     let comment = match ext.as_deref() {
         Some(
             "rs" | "js" | "jsx" | "ts" | "tsx" | "go" | "c" | "h" | "cc" | "cpp" | "hpp" | "java"
-            | "cs" | "kt" | "swift" | "dart" | "php" | "rt",
+            | "cs" | "kt" | "swift" | "dart" | "php" | "rt" | "blood",
         ) => "//",
         Some("py" | "rb" | "sh" | "toml" | "yml" | "yaml") => "#",
         _ => "",

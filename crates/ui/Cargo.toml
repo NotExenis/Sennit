@@ -41,7 +41,7 @@ regex = "1"
 ignore = "0.4"
 # `.editorconfig` section names (comes with `ignore`).
 globset = "0.4"
-# The type the compiled AnTT grammar is handed over as (already in the tree through every grammar).
+# The type the compiled grammars in `grammars/` are handed over as (already in the tree through every grammar).
 tree-sitter-language = "0.1"
 # SHA-256 of downloaded updates (already in the tree through the extensions crate).
 sha2 = "0.10"
@@ -55,5 +55,5 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 [build-dependencies]
 # Windows only (icon, manifest, version info); already in the tree through gpui.
 embed-resource = "3"
-# Compiles `grammars/antt`; already in the tree, every other grammar uses it.
+# Compiles `grammars/`; already in the tree, every other grammar uses it.
 cc = "1"
